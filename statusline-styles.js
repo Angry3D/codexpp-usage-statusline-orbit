@@ -218,8 +218,8 @@
       .orbit-usage .orbit-compact-prompt button:last-child:hover{background:light-dark(#08539c,#86c5ff)}
       .orbit-usage .orbit-compact-prompt button:active{filter:brightness(.92)}
       .orbit-usage .codex-plus-usage-auto{display:grid;gap:2px;margin-top:10px;border-top:1px solid var(--orbit-line);padding:10px 0 6px}
-      /* 滑杆隐藏时仍保留原区块高度（1px 分隔线 + 16px 内边距 + 20px 标签 + 2px 间距 + 24px 滑杆）。 */
-      .orbit-usage .codex-plus-usage-auto:has(input[hidden]){min-height:63px;padding-block:8px}
+      .orbit-usage .codex-plus-usage-auto:has(input:disabled){padding-block:7px 2px}
+      #orbit-threshold-note{font-size:11px;line-height:15px;color:var(--orbit-muted);overflow-wrap:anywhere}
       .orbit-usage .orbit-limit output{margin-left:auto;font-weight:550}
       .orbit-usage .orbit-limit button{padding:2px;min-height:20px}
       .orbit-usage .orbit-limit button:disabled,.orbit-usage .orbit-other{display:none}
@@ -229,7 +229,9 @@
       #orbit-threshold{appearance:none;display:block;width:100%;min-width:0;height:24px;margin:0;padding:0;border:0;background:none;cursor:pointer}
       #orbit-threshold::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(to right,#228cff var(--usage-context-fill),var(--orbit-edge) var(--usage-context-fill));box-shadow:inset 0 1px 1px #ffffff45,0 1px 3px #027fff26}
       #orbit-threshold::-webkit-slider-thumb{appearance:none;width:13px;height:13px;margin-top:-4.5px;border:1px solid #adbdcf;border-radius:50%;background:#edf4fe;box-shadow:inset 0 -2px 3px #7994ad6b,0 1px 4px #0004}
-      #orbit-threshold:is(:hover,:focus-visible)::-webkit-slider-thumb{box-shadow:0 0 0 4px #4398ff36}
+      #orbit-threshold:enabled:is(:hover,:focus-visible)::-webkit-slider-thumb{box-shadow:0 0 0 4px #4398ff36}
+      #orbit-threshold:disabled{height:14px;cursor:not-allowed;filter:grayscale(1);opacity:.65}
+      #orbit-threshold[data-unknown=true]::-webkit-slider-thumb{visibility:hidden}
 
       @container orbit (min-width:436px){
         #${codexPlusUsageStatusLineId} button[data-usage=cache]{column-gap:3px}

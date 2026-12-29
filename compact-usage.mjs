@@ -140,15 +140,26 @@ export async function rolloutTurnEvents(id) {
 export async function compactUsage(id) {
   const state = await readRollout(id);
   if (!state.rows.length) return [];
-  const logs = readRows("logs_2.sqlite", `SELECT ts*1000+ts_nanos/1000000 AS at, substr(feedback_log_body,-650) AS body
-    FROM logs WHERE thread_id=? AND target='codex_core::session::turn'
-    AND feedback_log_body LIKE '%post sampling token usage%' ORDER BY ts DESC,ts_nanos DESC LIMIT 160`,id);
+  let logs;
+  try {
+    logs = readRows("logs_2.sqlite", `SELECT ts*1000+ts_nanos/1000000 AS at, substr(feedback_log_body,-1024) AS body
+      FROM logs WHERE thread_id=? AND target='codex_core::session::turn'
+      AND feedback_log_body LIKE '%post sampling token usage%' ORDER BY ts DESC,ts_nanos DESC LIMIT 160`,id);
+  } catch (error) {
+    // 日志表升级不应阻断会话记录的估算；锁冲突等暂时性失败仍交给上层重试。
+    if (!/no such (table|column):/i.test(error.message)) throw error;
+    logs = [];
+  }
   const samples = logs.flatMap(({at,body}) => {
-    const m = body.match(/post sampling token usage turn_id=(\S+) .*?auto_compact_scope_tokens=(\d+) .*?auto_compact_limit_scope=Total .*?full_context_window_limit=Some\((\d+)\)/);
-    if (!m) return [];
-    const limit = Number(body.match(/\bauto_compact_scope_limit=Some\((\d+)\)/)?.[1]);
-    return [{at,turn:m[1],total:Number(m[2]),window:Number(m[3]),
-      ...(Number.isSafeInteger(limit) && limit > 0 && limit <= Number(m[3]) ? {limit} : {})}];
+    // 字段次序可变，只接受 Total 口径的完整采样。
+    const sample = body.match(/post sampling token usage\s+(.+)/)?.[1];
+    if (!sample || !/(?:^|\s)auto_compact_limit_scope=Total(?:\s|$)/.test(sample)) return [];
+    const turn = sample.match(/(?:^|\s)turn_id=(\S+)/)?.[1];
+    const total = Number(sample.match(/(?:^|\s)auto_compact_scope_tokens=(\d+)(?:\s|$)/)?.[1]);
+    const window = Number(sample.match(/(?:^|\s)full_context_window_limit=Some\((\d+)\)(?:\s|$)/)?.[1]);
+    if (!turn || !Number.isSafeInteger(total) || !Number.isSafeInteger(window) || window <= 0) return [];
+    const limit = Number(sample.match(/(?:^|\s)auto_compact_scope_limit=Some\((\d+)\)(?:\s|$)/)?.[1]);
+    return [{at,turn,total,window,...(Number.isSafeInteger(limit) && limit > 0 && limit <= window ? {limit} : {})}];
   });
   return state.rows.map(row => {
     const {at,turn,native,window,reasoning,extra,reset} = row;

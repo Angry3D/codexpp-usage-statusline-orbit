@@ -24,8 +24,26 @@ function orbitWindowDraft(text, mode, selection) {
   return {value, valid, changed, override:reset ? null : value};
 }
 
-// Codex++ 2.9.23 的 sessionContext 用侧栏取 ID，但下一轮按实际 threadId + model 查窗口。
-// 只在两者错位时使用该版的本机记录格式；绝不把另一会话的 config 或 override 换个 ID 沿用。
+// 只向界面和诊断传递已知原因，不透出宿主异常中的路径或会话内容。
+const orbitContextReasons = {
+  no_service: '上下文服务不可用',
+  read_failed: '读取上下文设置失败',
+  refresh_failed: '读取上下文设置失败，请稍后重试',
+  no_sidebar_row: '请展开侧栏并选中当前会话',
+  no_model_label: '未识别到当前模型',
+  unresolved: '当前模型未提供窗口设置',
+  empty_thread: '未识别到会话',
+  thread_mismatch: '侧栏指向其他会话',
+  composer_mismatch: '输入框或模型不匹配',
+  owner_unknown: '无法确认是本机会话',
+  invalid_window: '窗口设置格式不兼容',
+  invalid_limit: '压缩点数据不可用',
+  catalog_unavailable: '模型目录不可用',
+  config_mismatch: '窗口配置与模型目录不一致',
+  storage_unavailable: '无法访问本机设置',
+  invalid_record: '本机窗口记录格式不兼容',
+};
+
 function orbitLocalContextOwner(root, threadId) {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(threadId) ||
       !codexPlusUsageVisible(root) || root.getAttribute('data-composer-placement') !== 'thread' ||
@@ -59,33 +77,51 @@ function orbitLocalContextOwner(root, threadId) {
   return found && local;
 }
 
-function orbitLocalWindow(threadId, {model, label, defaultWindow}) {
+function orbitLocalWindow(threadId, current) {
+  const {model, label, defaultWindow} = current;
   const catalog = window.__codexPlusModelCatalogRuntime;
   const runtime = catalog?.catalog?.runtimeContext;
-  if (catalog?.failure || runtime?.status !== 'ok' || !model || !Object.hasOwn(runtime.models ?? {}, model)) return null;
+  if (catalog?.failure || runtime?.status !== 'ok' || !Object.hasOwn(runtime.models ?? {}, model)) {
+    return {reason:'catalog_unavailable'};
+  }
   const defaults = runtime.models[model];
   const limit = defaults?.model_auto_compact_token_limit;
-  if (defaults?.model_context_window !== defaultWindow || !Number.isSafeInteger(defaultWindow) ||
-      defaultWindow <= 0 || !Number.isSafeInteger(limit) || limit <= 0) return null;
+  if (defaults?.model_context_window !== defaultWindow || !Number.isSafeInteger(limit) || limit <= 0) {
+    return {reason:'config_mismatch'};
+  }
+  const percent = runtime.effectiveWindowPercents?.[model];
+  if (percent !== undefined && !(Number.isFinite(percent) && percent > 0 && percent <= 100)) {
+    return {reason:'config_mismatch'};
+  }
+  const resolveWindow = override => {
+    const config = override === null ? {...defaults} : {
+      model_context_window: override,
+      model_auto_compact_token_limit: Math.min(override, Math.max(1, Math.floor(override * (limit / defaultWindow)))),
+    };
+    const effectiveWindow = override === null ? runtime.effectiveWindows?.[model] ?? defaultWindow
+      : percent === undefined ? override : Math.floor(override * percent / 100);
+    return {config, effectiveWindow};
+  };
+  // 侧栏的结果只用来验证计算规则，不读取或沿用该会话的本机记录。
+  const expected = resolveWindow(current.override);
+  if (current.config?.model_context_window !== expected.config.model_context_window ||
+      current.config?.model_auto_compact_token_limit !== expected.config.model_auto_compact_token_limit ||
+      current.effectiveWindow !== expected.effectiveWindow) return {reason:'config_mismatch'};
   const localKey = `codex-plus:thread-context:${JSON.stringify([threadId, model])}`;
   let raw;
   try { raw = window.localStorage.getItem(localKey); }
-  catch { return null; }
+  catch { return {reason:'storage_unavailable'}; }
   let override = null;
   if (raw !== null) {
-    const record = /^(\d+):(\d+)$/.exec(raw);
-    if (!record || !orbitValidWindow(Number(record[1])) || !Number.isSafeInteger(Number(record[2]))) return null;
+    const record = typeof raw === 'string' && /^(\d+):(\d+)$/.exec(raw);
+    if (!record || !orbitValidWindow(Number(record[1])) || !Number.isSafeInteger(Number(record[2])) || Number(record[2]) < 1) {
+      return {reason:'invalid_record'};
+    }
     if (Date.now() - Number(record[2]) < 90 * 86400000) override = Number(record[1]);
   }
-  const config = override === null ? {...defaults} : {
-    model_context_window: override,
-    model_auto_compact_token_limit: Math.min(override, Math.max(1, Math.floor(override * (limit / defaultWindow)))),
-  };
-  const percent = runtime.effectiveWindowPercents?.[model];
-  const effectiveWindow = override === null ? runtime.effectiveWindows?.[model] ?? defaultWindow
-    : percent === undefined ? override : Math.floor(override * percent / 100);
-  if (!Number.isSafeInteger(effectiveWindow) || effectiveWindow <= 0) return null;
-  return {threadId, model, label, defaultWindow, config, effectiveWindow, override, localKey, raw};
+  const {config, effectiveWindow} = resolveWindow(override);
+  if (!Number.isSafeInteger(effectiveWindow) || effectiveWindow <= 0) return {reason:'invalid_window'};
+  return {selection:{threadId, model, label, defaultWindow, config, effectiveWindow, override, localKey, raw}};
 }
 
 function orbitApplyLocalWindow(selection, value) {
@@ -102,13 +138,19 @@ function orbitApplyLocalWindow(selection, value) {
 }
 
 function installRemixContext(ctx) {
-  const api = ctx.get('sessionContext');
-  if (!api) return;
+  const api = orbitOptionalService(ctx, 'sessionContext');
+  // 可选服务变化时同一个拓展可能重新挂载，不让旧服务的闭包继续读写。
+  codexPlusUsageHost.edit = null;
+  codexPlusUsageHost.refreshContext = null;
+  codexPlusUsageHost.selection = () => null;
+  codexPlusUsageHost.contextStatus = () => ({reason:'no_service'});
+  if (typeof api?.read !== 'function') return;
   let disposed = false;
   let refreshing;
-  const refreshCatalog = () => refreshing ??= Promise.resolve().then(() => api.refresh())
+  let failedThread;
+  const refreshCatalog = () => refreshing ??= Promise.resolve().then(() => api.refresh?.())
+    .then(() => { failedThread = null; })
     .finally(() => { refreshing = null; });
-  const reportError = (reason) => { if (!disposed) ctx.fail(reason); };
   const windowKey = ({threadId, model}) => `window:${JSON.stringify([threadId, model])}`;
   const zh = () => (ctx.locale.current || document.documentElement.lang || 'en').startsWith('zh');
   const t = (cn, en) => zh() ? cn : en;
@@ -128,7 +170,8 @@ function installRemixContext(ctx) {
     .find(node => node.getBoundingClientRect().width > 0);
   const triggerFor = root => [...(root?.querySelectorAll(modelTrigger) ?? [])]
     .find(node => node.getBoundingClientRect().width > 0);
-  const triggerLabel = trigger => trigger?.querySelector('[data-tooltip-overflow-target] span.truncate.whitespace-nowrap')?.textContent.trim();
+  const triggerLabel = trigger => trigger?.querySelector('[data-tooltip-overflow-target] span.truncate.whitespace-nowrap')?.textContent?.trim()
+    || trigger?.querySelector('[data-model-selection-label]')?.textContent?.trim();
   // 宿主从第一个有宽度的输入框取模型，从侧栏取会话。分栏时两者可能不属于同一输入框。
   const matchesComposer = (button, current) => {
     if (button?.isConnected === false) return false;
@@ -142,16 +185,47 @@ function installRemixContext(ctx) {
     return label ? label === current.label : !observedModelTrigger || composerFor(observedModelTrigger) === root;
   };
   const readContext = () => {
-    const current = api.read();
     const {node, threadId} = codexPlusUsageState;
-    if (!current?.threadId || !threadId || current.threadId === threadId || !node?.isConnected ||
-        !/^v?2\.9\.23$/.test(window.__CODEX_PLUS_VERSION__)) return current;
+    const current = api.read();
+    if (typeof current?.then === 'function') {
+      Promise.resolve(current).catch(() => {});
+      return {reason:'read_failed'};
+    }
+    if (!current) {
+      if (threadId && failedThread === threadId) return {reason:'refresh_failed'};
+      const hasRow = [...document.querySelectorAll('[data-app-action-sidebar-thread-id]')].some(row =>
+        codexPlusUsageValidThreadId(row.getAttribute('data-app-action-sidebar-thread-id')) === threadId);
+      return {reason:!hasRow ? 'no_sidebar_row' : !triggerLabel(observedModelTrigger) ? 'no_model_label' : 'unresolved'};
+    }
+    if (typeof current.threadId !== 'string' || (threadId && !current.threadId)) return {reason:'empty_thread'};
+    if (typeof current.model !== 'string' || !current.model.trim()) return {reason:'no_model_label'};
+    const size = current.config?.model_context_window;
+    const limit = current.config?.model_auto_compact_token_limit;
+    if (![size, current.effectiveWindow, current.defaultWindow].every(n => Number.isSafeInteger(n) && n > 0) ||
+        (current.override !== null && !orbitValidWindow(current.override))) return {reason:'invalid_window'};
+    if (!Number.isSafeInteger(limit) || limit <= 0) return {reason:'invalid_limit'};
+    if (!threadId || current.threadId === threadId) {
+      return matchesComposer(node, current) ? {selection:current} : {reason:'composer_mismatch'};
+    }
+    // 宿主可能从侧栏取 ID、从输入框取模型。只在两者错位时核对本机记录，绝不套用侧栏的配置。
     const root = composerFor(node);
-    if (!root || hostComposer() !== root || !current.label || triggerLabel(triggerFor(root)) !== current.label ||
-        !orbitLocalContextOwner(root, threadId)) return current;
+    if (!node?.isConnected || !root) return {reason:'thread_mismatch'};
+    if (hostComposer() !== root || !current.label || triggerLabel(triggerFor(root)) !== current.label) {
+      return {reason:'composer_mismatch'};
+    }
+    if (!orbitLocalContextOwner(root, threadId)) return {reason:'owner_unknown'};
     const local = orbitLocalWindow(threadId, current);
-    if (local) codexPlusUsageDiagnoseOnce('usage_context_bound', 'composer', {source:'composer'});
-    return local ?? current;
+    if (local.selection) codexPlusUsageDiagnoseOnce('usage_context_bound', 'composer', {source:'composer'});
+    return local;
+  };
+  const contextStatus = () => {
+    try {
+      const result = readContext();
+      if (result.selection || failedThread !== codexPlusUsageState.threadId) failedThread = null;
+      return result;
+    } catch {
+      return {reason:'read_failed'};
+    }
   };
   let panel = null;
   let anchor = null;
@@ -171,13 +245,13 @@ function installRemixContext(ctx) {
     anchor = null;
   };
   const open = (button) => {
-    let selected = readContext();
+    let {selection:selected} = contextStatus();
     const fromPill = button.matches(detailsTrigger);
     if (!selected || (fromPill && selected.threadId !== codexPlusUsageState.threadId) ||
         !matchesComposer(button, selected)) return;
     const {threadId, model} = selected;
     const key = windowKey(selected);
-    const backup = threadId ? ctx.storage.get(key) : null;
+    const backup = threadId ? orbitTryCache(storage => storage.get(key)) : null;
     close(); anchor = button;
     const dialog = panel = make('dialog', 'orbit-context-panel');
     dialog.id = 'orbit-context-panel'; dialog.setAttribute('aria-labelledby', 'orbit-context-heading');
@@ -286,10 +360,11 @@ function installRemixContext(ctx) {
         : rangeHint);
     };
     let lastSelection;
-    const updateSelection = (latest) => {
+    const updateSelection = ({selection:latest, reason}) => {
       if (panel !== dialog) return;
       const state = codexPlusUsageState;
       if ((fromPill && threadId !== state.threadId) ||
+          ['composer_mismatch','thread_mismatch','owner_unknown','empty_thread'].includes(reason) ||
           (latest && (latest.threadId !== threadId || latest.model !== model || !matchesComposer(button, latest)))) { close(); return; }
       // 刷新失败时宿主可能暂时没有目录，保留草稿，但不能沿用上一次的校验。
       if (!latest) {
@@ -334,11 +409,11 @@ function installRemixContext(ctx) {
       failure = '';
       sync();
       try {
-        await api.refresh();
+        await refreshCatalog();
         if (panel !== dialog) return;
         lastSelection = null;
         phase = 'ready';
-        updateSelection(readContext());
+        updateSelection(contextStatus());
       } catch (reason) {
         if (panel !== dialog) return;
         phase = 'failed';
@@ -371,9 +446,10 @@ function installRemixContext(ctx) {
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (panel !== dialog || phase !== 'ready' || !threadId) return;
-      const latest = readContext();
-      updateSelection(latest);
+      const status = contextStatus();
+      updateSelection(status);
       if (panel !== dialog || phase !== 'ready') return;
+      const latest = status.selection;
       const {override, changed} = orbitWindowDraft(input.value, draft, selected);
       if (!changed) { sync(true); return; }
       phase = 'saving';
@@ -394,17 +470,14 @@ function installRemixContext(ctx) {
         return;
       }
       if (disposed) return;
-      try {
-        if (override === null) ctx.storage.remove(key);
-        else ctx.storage.set(key, override);
-      } catch (reason) { reportError(reason); }
+      orbitTryCache(storage => override === null ? storage.remove(key) : storage.set(key, override));
       if (panel !== dialog) return;
       close();
       if (latest.localKey) paint();
       if (result?.status === 'deferred') ctx.toast(t('已保存，下次发送时生效', 'Saved. Applies on next send.'));
     };
     updatePanel = updateSelection;
-    updateSelection(selected);
+    updateSelection({selection:selected});
     form.append(header, labels, field, feedback, restore, footer);
     dialog.append(form); document.body.append(dialog); dialog.showModal();
     if (input.disabled) dismiss.focus(); else { input.focus(); input.select(); }
@@ -418,51 +491,22 @@ function installRemixContext(ctx) {
     ring.removeAttribute('tabindex');
     ring.removeAttribute('aria-haspopup');
   };
-  codexPlusUsageHost.edit = open;
-  codexPlusUsageHost.selection = () => {
-    const current = readContext();
-    return current && matchesComposer(codexPlusUsageState.node, current) ? current : null;
-  };
+  const canEdit = typeof api.set === 'function';
+  codexPlusUsageHost.edit = canEdit ? open : null;
+  codexPlusUsageHost.contextStatus = contextStatus;
+  codexPlusUsageHost.selection = () => contextStatus().selection ?? null;
   // 仅在打开胶囊或主动重试时补读。不能把日志中的模型或侧栏选中项当成可写凭据。
   codexPlusUsageHost.refreshContext = async () => {
     const {threadId} = codexPlusUsageState;
     if (disposed || !threadId || codexPlusUsageHost.selection()?.threadId === threadId) return;
-    let failed = false;
     try { await refreshCatalog(); }
-    catch { failed = true; }
+    catch { if (!disposed && codexPlusUsageState.threadId === threadId) failedThread = threadId; }
     if (disposed || codexPlusUsageState.threadId !== threadId) return;
     paint();
-    const current = readContext();
-    if (current?.threadId === threadId && matchesComposer(codexPlusUsageState.node, current)) return;
-
-    // 只用界面线索解释宿主为何没给设置，不记录会话 ID、模型名或对话内容。
-    const hasRow = [...document.querySelectorAll('[data-app-action-sidebar-thread-id]')].some(row =>
-      codexPlusUsageValidThreadId(row.getAttribute('data-app-action-sidebar-thread-id')) === threadId);
-    const hasLabel = !!triggerLabel(observedModelTrigger);
-    const hostRoot = composerFor(observedModelTrigger);
-    const localRoot = composerFor(codexPlusUsageState.node);
-    const reason = failed ? 'refresh_failed' : current?.threadId === threadId ? 'composer_mismatch'
-      : current?.threadId ? 'thread_mismatch' : current ? 'empty_thread'
-      : !hasRow ? 'no_sidebar_row' : !hasLabel ? 'no_model_label' : 'unresolved';
-    const home = hostRoot?.getAttribute('data-composer-placement') === 'home';
-    const differentRoot = !!hostRoot && !!localRoot && hostRoot !== localRoot;
-    codexPlusUsageDiagnoseOnce('usage_context_unavailable', reason, {
-      reason, hasRow, hasLabel, home, differentRoot,
-      markerMatches: codexPlusUsageValidThreadId(codexPlusUsageComposerMarker(localRoot)) === threadId,
-      sidebarMatches: codexPlusUsageValidThreadId(codexPlusUsageLegacyThreadId()) === threadId,
-      localOwner: !!localRoot && orbitLocalContextOwner(localRoot, threadId),
-      knownVersion: /^v?2\.9\.23$/.test(window.__CODEX_PLUS_VERSION__),
-      hasRuntime: window.__codexPlusModelCatalogRuntime?.catalog?.runtimeContext?.status === 'ok',
-    });
-    return {
-      refresh_failed: '读取上下文设置失败，请稍后重试',
-      composer_mismatch: 'Codex++ 识别的输入框或模型不一致，暂时只读',
-      thread_mismatch: 'Codex++ 返回了其他会话的设置，暂时只读',
-      empty_thread: home ? 'Codex++ 当前识别为新对话，暂时只读' : 'Codex++ 未识别到会话，暂时只读',
-      no_sidebar_row: '请展开侧栏，选中当前会话后重试',
-      no_model_label: '未识别到当前模型，请重新选择模型后重试',
-      unresolved: 'Codex++ 未提供本会话的可调设置，请确认当前会话为本机且模型可用',
-    }[reason];
+    const {reason} = contextStatus();
+    if (!reason) return;
+    codexPlusUsageDiagnoseOnce('usage_context_unavailable', reason, {reason});
+    return orbitContextReasons[reason];
   };
   const paint = () => {
     // 窗口重新聚焦时发起的刷新可能晚于拓展停用，不能重新接管原生圆环。
@@ -476,9 +520,10 @@ function installRemixContext(ctx) {
       if (trigger) modelObserver.observe(trigger, { subtree: true, childList: true, characterData: true });
     }
     // 宿主清除覆盖与记录过期无法区分。备份只能由用户填入，切换会话不写回。
-    const current = readContext();
+    const status = contextStatus();
+    const current = status.selection;
     const standalone = document.getElementById('codex-plus-ext-session-context-window-style');
-    const enableNative = current && !standalone && composer && matchesComposer(composer, current);
+    const enableNative = canEdit && current && !standalone && composer && matchesComposer(composer, current);
     for (const ring of document.querySelectorAll(nativeAction)) {
       if (!enableNative || !ring.matches(native) || composerFor(ring) !== composer) restoreNative(ring);
     }
@@ -495,13 +540,13 @@ function installRemixContext(ctx) {
     codexPlusUsageRender(codexPlusUsageSnapshot(codexPlusUsageState.cache.get(codexPlusUsageState.threadId)));
     if (panel) {
       if (!anchor.isConnected || !anchor.matches(`${nativeAction},${native},${detailsTrigger}`)) close();
-      else updatePanel?.(current);
+      else updatePanel?.(status);
     }
   };
   const modelObserver = new MutationObserver(paint);
   ctx.effect(() => {
     const style = make('style'); style.id = `codex-plus-ext-${codexPlusUsageOwner}-style`;
-    // Codex++ 2.9.23 只按宽度找输入框。仅让宿主已标记为后台的输入框退出布局，切回时自动恢复。
+    // 宿主只按宽度找输入框。仅让宿主已标记为后台的输入框退出布局，切回时自动恢复。
     style.textContent = `
       :is(${codexPlusUsageBackground}) [data-codex-composer-root]{display:none!important}
       ${nativeAction}{cursor:pointer;border-radius:4px;min-inline-size:20px;min-block-size:20px}
@@ -599,7 +644,7 @@ function installRemixContext(ctx) {
       open(event.target);
     }
   }, true);
-  ctx.listen(window, 'focus', () => { void refreshCatalog().then(paint).catch(reportError); });
+  ctx.listen(window, 'focus', () => { void refreshCatalog().then(paint, paint); });
   ctx.on('sessionContext/changed', paint);
   ctx.onScan(paint, { phase: 'light' });
   paint();

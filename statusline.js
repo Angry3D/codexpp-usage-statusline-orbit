@@ -30,11 +30,25 @@
     call: () => Promise.reject(new Error("用量状态栏还没装上")),
     compact: () => Promise.reject(new Error("会话压缩接口不可用")),
     relay: () => null,
+    contextStatus: () => ({reason:"no_service"}),
     selection: () => null,
     toast: () => {},
     diagnose: () => {},
     legacySessionId: () => "",
   };
+
+  function orbitOptionalService(ctx, name) {
+    try { return ctx.get?.(name) ?? ctx[name]; }
+    catch { return null; }
+  }
+
+  // 偏好、计时和窗口备份可缺省；压缩阈值本身必须显式验证，不能走这里。
+  function orbitTryCache(operation) {
+    try { return operation(codexPlusUsageHost.storage); }
+    catch (error) {
+      codexPlusUsageDiagnoseOnce("usage_cache_unavailable", "storage", {errorName:error?.name});
+    }
+  }
 
   const codexPlusUsageStatusLineId = "codex-plus-usage-orbit";
   const codexPlusUsageStyleId = `${codexPlusUsageStatusLineId}-style`;
@@ -453,10 +467,7 @@
     }
     codexPlusUsageShow(node);
     codexPlusUsageRender(codexPlusUsageSnapshot(codexPlusUsageState.cache.get(threadId)));
-    if (changed && codexPlusUsageState.parts?.context?.compact) {
-      codexPlusUsageState.parts.context.compact.disabled = codexPlusUsageState.compacting.has(threadId);
-      codexPlusUsageRenderRelay();
-    }
+    if (changed) codexPlusUsageRenderRelay();
     codexPlusUsageRenderTurnUsage(threadId);
     if (changed) {
       void codexPlusUsageRefreshTurnUsage(threadId);

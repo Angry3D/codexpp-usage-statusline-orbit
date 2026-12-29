@@ -2,30 +2,33 @@
   // 状态栏放进公开插槽 composer.below 给的容器；取数走清单里声明的 /thread-usage-live 与 /request-log/recent。
   // 解码速度来自请求日志；缓存和上下文仍来自 rollout 尾部。
   // 算好的读数作为服务 usage-statusline-orbit.usage 提供：cached(threadId?) → { speed, decodeSpeed, outputThroughput, cache, context, stale, modelContextWindow } | null。
-  codexPlus.extension({ inject: { sessions: {}, sessionQuery: {}, sessionContext: { required: false } }, apply(ctx) {
+  codexPlus.extension({ inject: {
+    sessions: { required: false }, sessionQuery: { required: false }, sessionContext: { required: false },
+  }, apply(ctx) {
+    // 服务缺失时仍加载其他胶囊；历史用量和计时已有本地记录作为第二来源。
+    const sessions = orbitOptionalService(ctx, "sessions");
+    const query = orbitOptionalService(ctx, "sessionQuery");
+    const canQuery = typeof query?.listEvents === "function";
     codexPlusUsageHost.asset = name => ctx.asset?.(`assets/${name}`) || "";
-    codexPlusUsageHost.turnEvents = (id) => ctx.sessionQuery.listEvents(id, {
+    codexPlusUsageHost.turnEvents = canQuery ? id => query.listEvents(id, {
       types: ["turn/start", "turn/complete", "turn/aborted"], fromEnd: true, limit: 2,
-    });
+    }) : null;
     codexPlusUsageHost.rolloutTurnEvents = id => ctx.backend.call("rolloutTurnEvents", { id });
-    codexPlusUsageHost.usageEvents = (id) => ctx.sessionQuery.listEvents(id, {
+    codexPlusUsageHost.usageEvents = canQuery ? id => query.listEvents(id, {
       types: ["token/usage"], fromEnd: true, limit: 8,
-    });
+    }) : null;
     codexPlusUsageHost.rolloutUsageEvents = id => ctx.backend.call("rolloutUsageEvents", { id });
     codexPlusUsageHost.call = (route, payload) => ctx.call(route, payload, {
       timeout: route === "/thread-usage-history" || route === "/usage/history" ? 15000 : 3500,
     });
     codexPlusUsageHost.setTimeout = (fn, delay) => ctx.setTimeout(fn, delay);
-    codexPlusUsageHost.compact = (threadId) => {
-      if (typeof ctx.sessions?.compact !== "function") throw new Error("会话压缩接口不可用");
-      return ctx.sessions.compact(threadId);
-    };
+    codexPlusUsageHost.compact = typeof sessions?.compact === "function" ? id => sessions.compact(id) : null;
     codexPlusUsageHost.toast = (message, type) => ctx.toast(message, { type });
     codexPlusUsageHost.diagnose = (event, detail) => ctx.call("/diagnostics/log", { event, detail: detail || {} }).catch(() => {});
     codexPlusUsageHost.legacySessionId = () => codexPlus.currentSession().id;
     codexPlusUsageHost.storage = ctx.storage;
     codexPlusUsageHost.compactUsage = id => ctx.backend.call("compactUsage",{id});
-    const views = ctx.storage.get("metricViews", {});
+    const views = orbitTryCache(storage => storage.get("metricViews", {}));
     codexPlusUsageState.speedScope = views?.speed === "live" ? "live" : "turn";
     codexPlusUsageState.tokenScope = ["request","turn"].includes(views?.cache) ? views.cache : "session";
     codexPlusUsageState.charts = { speed: !!views?.speedChart, cache: !!views?.cacheChart, context: !!views?.contextChart };

@@ -192,7 +192,7 @@
     };
   }
 
-  function orbitUpdateContextRows(part, reading, threshold, pending) {
+  function orbitUpdateContextRows(part, reading, threshold, pending, message) {
     const used = reading?.contextTokens;
     const size = reading?.modelContextWindow;
     const available = size > 0 && Number.isFinite(used) && used >= 0;
@@ -201,7 +201,7 @@
     part.titleValue.title = available
       ? `${codexPlusUsageFormatNumber(used)} / ${codexPlusUsageFormatNumber(size)} tok` : "暂无上下文记录";
     part.gauge?.update(reading);
-    part.threshold(threshold, pending, reading);
+    part.threshold(threshold, pending, reading, message);
   }
 
   function orbitBuildCompactPrompt(part, actions) {
@@ -673,15 +673,14 @@
     const context = remixHitLabel(percent);
     const turnTokens = scopedTokens || {};
     const contextWindow = reading.modelContextWindow || 0;
-    const current = codexPlusUsageHost.selection();
-    const selection = current?.threadId === codexPlusUsageState.threadId ? current : null;
+    const {selection, reason} = codexPlusUsageHost.contextStatus();
     const target = selection?.effectiveWindow || contextWindow;
     const pending = !!selection && (contextWindow ? target !== contextWindow : selection.override != null);
-    const threshold = remixThreshold(selection);
+    const {setting:threshold, message} = orbitThresholdStatus(selection, reason);
     remixRenderTurnTime();
     // 指纹一样就不写 DOM：每秒一次无意义赋值会让 Codex 的 MutationObserver 空转。
     const fingerprint = [state.threadId, state.speedScope, selectedScope, ledger?.version, detail, firstToken, stats?.note,
-      reading.contextAt, used, reading.estimated, reading.compactLimit, threshold?.custom,
+      reading.contextAt, used, reading.estimated, reading.compactLimit, threshold?.custom, message,
       snapshot?.speedTurn, snapshot?.realtime?.id, snapshot?.realtime?.at, snapshot?.realtime?.phase, estimated,
       turnTokens.partial, turnTokens.missingHistory, turnTokens.estimated,
       snapshot?.partialTiming, speedOutput, cache, turnTokens.total, turnTokens.unknownCache, snapshot?.provisional, snapshot?.streaming, context, contextWindow, snapshot?.contextTokens, turnTokens.input, turnTokens.cached, turnTokens.output, selection?.model, target, pending, threshold?.tokens, threshold?.size, threshold?.limit, stats?.ms, ledger?.timing?.modelMs].join("|");
@@ -705,7 +704,7 @@
     const totalLabel = remixOutputLabel(turnTokens.total, turnTokens.estimated, true);
     parts.cache.item.title = [scopeLabel, totalLabel, liveNote].filter(Boolean).join(" · ");
     parts.cache.item.setAttribute("aria-label", [parts.cache.item.title, text.cache(cache), gap].filter(Boolean).join("，"));
-    orbitUpdateContextRows(parts.context, reading, threshold, pending);
+    orbitUpdateContextRows(parts.context, reading, threshold, pending, message);
     const actual = parts.context.titleValue.title;
     const future = pending ? `下次窗口：${codexPlusUsageFormatNumber(target)} tok` : "";
     parts.context.window.textContent = (contextWindow || target) ? `· ${codexPlusUsageFormatCompact(contextWindow || target)}` : "";
@@ -716,6 +715,8 @@
     parts.context.pending.hidden = !pending;
     parts.context.item.title = actual;
     parts.context.item.setAttribute("aria-label", [`上下文已用 ${context}`, actual, future].filter(Boolean).join("，"));
+    parts.context.compact.disabled = !codexPlusUsageHost.compact || state.compacting.has(state.threadId);
+    parts.context.compact.title = codexPlusUsageHost.compact ? "" : "压缩服务不可用";
     parts.context.edit.disabled = !state.threadId || !codexPlusUsageHost.edit;
     parts.context.edit.title = parts.context.edit.disabled ? "会话上下文服务不可用"
       : selection ? "" : "重试读取会话设置";

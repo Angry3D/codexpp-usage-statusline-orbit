@@ -123,24 +123,30 @@
   }
 
   // 只持久化与会话用量核对过的计时。恢复时按时间和输入、输出再次校验。
-  function remixSaveTimings(threadId,ledger) {
+  function remixSaveTimings(storage,threadId,ledger) {
     const rows = ledger.recent.filter(c=>c.timing).map(({at,input,output,timing:t})=>
       [at,input,output,t.id,t.end,t.ms,t.first,t.useCall]);
     if (!rows.length) return;
-    const storage = codexPlusUsageHost.storage;
     const key = `timings1:${threadId}`;
-    const old = storage.get(key) ?? [];
+    const old = remixCachedTimings(storage,key);
     const merged = new Map(old.map(row=>[row[3],row]));
     for (const row of rows) merged.set(row[3],row);
     const next = [...merged.values()].sort((a,b)=>a[4]-b[4]).slice(-30);
     if (JSON.stringify(old) === JSON.stringify(next)) return;
     storage.set(key,next);
-    const order = storage.get('timingThreads1') ?? [];
+    const saved = storage.get('timingThreads1');
+    const order = Array.isArray(saved) ? saved.filter(id=>typeof id === "string") : [];
     if (order.at(-1) === threadId) return;
     const ids = order.filter(id=>id!==threadId);
     ids.push(threadId);
     if (ids.length > 32) storage.remove(`timings1:${ids.shift()}`);
     storage.set('timingThreads1',ids);
+  }
+
+  function remixCachedTimings(storage,key) {
+    const rows = storage.get(key);
+    return Array.isArray(rows) ? rows.filter(row=>Array.isArray(row) && row.length === 8 &&
+      [row[0],row[1],row[2],row[4],row[5]].every(Number.isFinite)) : [];
   }
 
   function remixGatewayUsage(usage) {
@@ -159,7 +165,7 @@
     // 本轮汇总只用 calls；最近的跨轮请求也要去重，避免被当成待落盘用量。
     const candidates = [...new Set([...ledger.recent, ...calls])];
     if (threadId && !ledger.restored) {
-      const rows = codexPlusUsageHost.storage.get(`timings1:${threadId}`) ?? [];
+      const rows = orbitTryCache(storage => remixCachedTimings(storage,`timings1:${threadId}`)) ?? [];
       ledger.restored = new Map(rows.map(row=>[row[0],row]));
     }
     for (const c of ledger.recent) {
@@ -210,7 +216,7 @@
     }
     ledger.matchedIds = new Set(paired.keys());
     ledger.timingVersion = ledger.version;
-    if (changed && threadId) remixSaveTimings(threadId,ledger);
+    if (changed && threadId) orbitTryCache(storage => remixSaveTimings(storage,threadId,ledger));
     if (!ledger.latestTurn) return;
     const matched = calls.filter(c => c.timing).sort((a,b) => a.timing.end - b.timing.end);
     let modelMs = 0, start = Infinity, tokens = 0, callMs = 0;

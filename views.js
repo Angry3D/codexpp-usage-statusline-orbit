@@ -133,9 +133,9 @@
 
   function remixSaveViews() {
     const {speedScope,tokenScope,charts} = codexPlusUsageState;
-    codexPlusUsageHost.storage.set("metricViews",{
+    orbitTryCache(storage => storage.set("metricViews",{
       speed:speedScope, cache:tokenScope, speedChart:charts.speed, cacheChart:charts.cache, contextChart:charts.context,
-    });
+    }));
   }
 
   function remixSelectScope(button) {
