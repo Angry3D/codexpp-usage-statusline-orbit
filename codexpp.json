@@ -1,0 +1,81 @@
+{
+  "id": "usage-statusline-orbit",
+  "name": "用量状态栏 Orbit",
+  "version": "0.0.1",
+  "remixedFrom": {
+    "id": "usage-statusline-remix",
+    "repo": "130040167/codexpp-usage-statusline-remix"
+  },
+  "icon": "assets/orbit-icon.png",
+  "preview": "assets/orbit.jpg",
+  "screenshots": [
+    "assets/orbit.jpg",
+    "assets/usage.jpg",
+    "assets/speed.jpg",
+    "assets/requests.jpg"
+  ],
+  "description": "基于 130040167 的社区插件「用量状态栏 Pro」进一步优化。在输入框旁查看请求耗时、输出速度、Token 用量与缓存命中。改进了长会话统计，用液位和刻度显示上下文占用与自动压缩点。",
+  "keywords": [
+    "用量",
+    "Token",
+    "缓存命中",
+    "上下文",
+    "请求耗时"
+  ],
+  "engines": {
+    "codexpp": 1
+  },
+  "renderer": [
+    "statusline.js",
+    "usage-ledger.js",
+    "usage-metrics.js",
+    "compact-control.js",
+    "statusline-styles.js",
+    "vendor/prism/vial-core.js",
+    "context-vial.js",
+    "statusline-ui.js",
+    "views.js",
+    "speed-trend.js",
+    "model-status.js",
+    "context.js",
+    "settings.js",
+    "main.js"
+  ],
+  "permissions": {
+    "routes": [
+      "/thread-usage-live",
+      "/thread-usage-history",
+      "/request-log/recent",
+      "/diagnostics/log",
+      "/proxy-status",
+      "/model-catalog/public",
+      "/provider-prices/public",
+      "/usage/history"
+    ]
+  },
+  "settings": {
+    "page": "settings.html"
+  },
+  "config": {
+    "showBottom": {
+      "type": "boolean",
+      "title": "显示底部栏",
+      "default": true,
+      "description": "在输入框下方显示会话统计、用量和上下文。\n基于 用量状态栏 Pro · @130040167\n试管组件源自 Obsidian Prism · @RMvdesi"
+    },
+    "showRequest": {
+      "type": "boolean",
+      "title": "显示请求状态栏",
+      "default": true,
+      "description": "在输入框右上方显示请求进度、耗时和请求详情入口。"
+    }
+  },
+  "backend": {
+    "script": "model-billing.mjs"
+  },
+  "replaces": [
+    "usage-statusline",
+    "proxy-request-status"
+  ],
+  "repository": "Angry3D/codexpp-usage-statusline-orbit"
+}
