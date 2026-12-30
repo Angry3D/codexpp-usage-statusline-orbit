@@ -111,6 +111,8 @@ Orbit 主体（含对用量状态栏 Pro 的修改）沿用 [GNU AGPL 第 3 版]
 
 **试管组件源自 [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism) · [@RMvdesi](https://github.com/RMvdesi)**
 
+Prism 作者已在 [Issue #598 的回复](https://github.com/RMvdesi/obsidian-prism/issues/598#issuecomment-8202286923)中确认上述组合分发方式及 Orbit 的署名方案。
+
 Copyright (C) 2026 RMvdesi。2026-12-28，Orbit 基于[原版 vial-core.js](https://github.com/RMvdesi/obsidian-prism/blob/f56d48bb53b400ec3dab0ce1eb7c21043fd6af87/vial-core.js) 修改，隔离作用域，适配实际液位、宿主主题、动效偏好和外部刻度。保留 [Prism 原作者声明](vendor/prism/NOTICE)及[上游贡献者和第三方许可](vendor/prism/THIRD_PARTY_NOTICES.md)。Orbit 独立维护，并非 Prism 官方版本，也不代表原作者为本项目背书。
 
 界面使用 Lucide 图标，部分源自 Feather，见[ISC、MIT 许可与署名](assets/lucide-LICENSE.txt)。
