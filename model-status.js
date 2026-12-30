@@ -277,8 +277,25 @@ function createCodexPlusUsageModelStatus(ctx) {
     providerHint = text(selection?.textContent).match(/[\uFF08(]([^\uFF09)]+)[\uFF09)]\s*$/)?.[1] || "";
   }
 
+  function updatePolling(request) {
+    let delay = 1000;
+    if (codexPlusUsageState.showRequest && request) {
+      const phase = request.phase || "requesting";
+      if (phase === "generating") delay = 500;
+      else if (phase === "waiting" || phase === "requesting" || phase === "retrying") delay = 200;
+    }
+    if (delay === pollInterval) return;
+    stopPolling();
+    pollInterval = delay;
+    stopPolling = ctx.setInterval(poll, delay);
+  }
+
   async function poll() {
-    if (!active || document.hidden || inFlight) return;
+    if (!active || inFlight) return;
+    if (document.hidden) {
+      updatePolling();
+      return;
+    }
     inFlight = true;
     readSelection();
     const polledThread = thread;
@@ -304,6 +321,7 @@ function createCodexPlusUsageModelStatus(ctx) {
         codexPlusUsageRenderRelay();
         const state = codexPlusUsageState;
         const current = selectedRequest(requests);
+        updatePolling(current || requests[0]);
         if (thread && (current || state.liveRequest || state.turnClock && !state.turnClock.ended)) {
           state.liveRequest = current ? { ...current, sampledAt: Date.now() } : null;
           remixSampleRequest(state.liveRequest);
@@ -313,7 +331,8 @@ function createCodexPlusUsageModelStatus(ctx) {
     }
   }
 
-  const stopPolling = ctx.setInterval(poll, 1000);
+  let pollInterval = 1000;
+  let stopPolling = ctx.setInterval(poll, pollInterval);
   void poll();
   return {
     cached(threadId, expanded = false, billingOpen = false) {

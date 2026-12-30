@@ -1,7 +1,7 @@
 {
   "id": "usage-statusline-orbit",
   "name": "用量状态栏 Orbit",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "remixedFrom": {
     "id": "usage-statusline-remix",
     "repo": "130040167/codexpp-usage-statusline-remix"
