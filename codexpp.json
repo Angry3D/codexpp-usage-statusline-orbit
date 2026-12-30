@@ -1,7 +1,7 @@
 {
   "id": "usage-statusline-orbit",
   "name": "用量状态栏 Orbit",
-  "version": "0.0.3",
+  "version": "1.0.0",
   "remixedFrom": {
     "id": "usage-statusline-remix",
     "repo": "130040167/codexpp-usage-statusline-remix"
@@ -14,14 +14,18 @@
     "assets/speed.jpg",
     "assets/requests.jpg"
   ],
-  "description": "在输入框旁查看 Token 用量、输出速度（TPS）、首字延迟、请求耗时和缓存命中率。支持长会话统计和供应商余额查询，用液位显示上下文占用，可调节窗口大小和自动压缩点。基于 @130040167 的「用量状态栏 Pro」进一步优化。",
+  "description": "实时查看请求耗时、输出速度、Token 用量和上下文占用，按会话设置提前压缩。基于 @130040167 的「用量状态栏 Pro」优化。",
   "keywords": [
     "Token统计",
     "Token用量",
     "用量统计",
     "TTFT",
+    "首字延迟",
+    "TPS",
     "请求计时",
     "响应时间",
+    "缓存命中率",
+    "供应商余额",
     "上下文窗口",
     "上下文压缩",
     "token usage",

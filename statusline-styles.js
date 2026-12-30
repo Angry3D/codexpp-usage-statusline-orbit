@@ -78,7 +78,7 @@
       #orbit-request .codex-plus-usage-group>button{min-height:24px;padding:2px 11px;gap:7px;border-radius:20px;white-space:nowrap;flex-wrap:nowrap}
       #orbit-request .codex-plus-usage-value{flex:none}
       #orbit-request .orbit-meta:empty{display:none}
-      #orbit-request :is([data-phase=generating],[data-phase=done],[data-phase=retrying],[data-phase=failed]) .orbit-meta::before{content:"·";padding-right:7px}
+      #orbit-request .orbit-meta:not(:empty)::before{content:"·";padding-right:7px}
       #orbit-request [data-phase=idle]>button{animation:orbit-idle .3s ease 2s forwards}
       #orbit-request [data-phase=idle]>button:is(:hover,:focus-visible,[aria-expanded=true]){opacity:1!important}
       @keyframes orbit-idle{from{opacity:1}to{opacity:.75}}
@@ -88,9 +88,7 @@
       .orbit-usage .codex-plus-usage-relay-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#8b8f96}
       #orbit-request [data-band=fast] .codex-plus-usage-relay-dot{background:var(--fast)}
       #orbit-request [data-band=slow] .codex-plus-usage-relay-dot{background:var(--slow)}
-      #orbit-request :is([data-band=late],[data-phase=unavailable]) .codex-plus-usage-relay-dot{background:var(--late)}
-      #orbit-request :is([data-phase=retrying],[data-phase=cancelling]) .codex-plus-usage-relay-dot{background:#f97316}
-      #orbit-request [data-phase=generating][data-band=""] .codex-plus-usage-relay-dot{background:var(--orbit-accent)}
+      #orbit-request [data-band=late] .codex-plus-usage-relay-dot{background:var(--late)}
 
       .orbit-usage .codex-plus-usage-popover{
         --orbit-panel-inset:16px;

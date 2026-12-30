@@ -217,18 +217,19 @@ function createCodexPlusUsageModelStatus(ctx) {
       if (retries && (phase === "waiting" || phase === "requesting")) phase = "retrying";
       label = phase === "retrying" ? `重试中 ×${Math.max(1, retries)}`
         : phase === "waiting" && request.attempts === 0 ? "等待调度" : labels[phase] || "请求中";
-      const first = phase === "generating" && Number.isFinite(request.firstTokenMs) && request.firstTokenMs >= 0
+      const first = Number.isFinite(request.firstTokenMs) && request.firstTokenMs >= 0
         ? request.firstTokenMs : null;
       const ms = elapsed == null ? null : Math.max(first ?? 0, elapsed);
-      const waiting = phase === "waiting" || phase === "requesting";
+      const waiting = phase === "waiting" || phase === "requesting" || phase === "retrying";
       detail = [first == null ? "" : `首字 ${orbitRequestTime(first)}`,
-        ms == null ? "" : `${waiting ? "" : "总 "}${orbitRequestTime(ms)}`,
+        ms == null ? "" : `总 ${orbitRequestTime(ms)}`,
         running.length > 1 ? `+${running.length-1}` : ""].filter(Boolean).join(" · ");
       if (phase === "retrying" || retries || request.attemptDetails?.length || request.retryReasons?.length) {
         const reason = orbitRequestReason(request);
         if (reason) error = `上次：${reason}`;
       }
-      band = phase === "retrying" ? "slow" : orbitLatencyBand(waiting ? ms : first);
+      // 圆点只表示首字等待时间。重试不重置计时，收到首字后不再跟着总耗时变化。
+      band = orbitLatencyBand(first ?? (waiting ? ms : null));
       live = {label, first, ms, tps:null, retries, reason:error};
     } else if (phase === "idle") {
       const last = history[0];
@@ -236,7 +237,7 @@ function createCodexPlusUsageModelStatus(ctx) {
         phase = last.failed ? "failed" : "done";
         label = last.failed ? last.reason : last.first == null ? "已完成" : `首字 ${orbitRequestTime(last.first)}`;
         detail = `总 ${orbitRequestTime(last.ms)}`;
-        band = last.failed ? "late" : orbitLatencyBand(last.first);
+        band = orbitLatencyBand(last.first);
       } else if (median != null) {
         label = "中位首字";
         detail = orbitRequestTime(median);
