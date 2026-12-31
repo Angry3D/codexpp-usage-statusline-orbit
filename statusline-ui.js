@@ -636,7 +636,7 @@
     if (relay.titleValue.title !== medianHint) relay.titleValue.title = medianHint;
     if (relay.list.hidden !== !rows.length) relay.list.hidden = !rows.length;
     if (relay.empty.hidden !== !!rows.length) relay.empty.hidden = !!rows.length;
-    if (!rows.length) set(relay.empty,phase === "idle" ? "暂无请求记录" : status);
+    if (!rows.length) set(relay.empty,phase === "loading" || phase === "unavailable" ? status : "暂无请求记录");
     const now = new Date(Date.now());
     const text = codexPlusUsageText();
     relay.rows.forEach(({row,time,stamp,status,badge,first,total,speed},index) => {

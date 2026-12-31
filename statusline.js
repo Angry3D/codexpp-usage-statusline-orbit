@@ -700,6 +700,7 @@
     codexPlusUsageState.cache.clear();
     codexPlusUsageState.lastSnapshot = null;
     codexPlusUsageState.liveRequest = null;
+    codexPlusUsageState.turnClock = null;
     codexPlusUsageState.turnUsage.clear();
     codexPlusUsageState.turnUsageInFlight.clear();
     codexPlusUsageState.turnUsageLiveInFlight.clear();

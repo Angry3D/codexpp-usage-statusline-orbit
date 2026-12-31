@@ -22,6 +22,50 @@ function orbitLatencyBand(ms) {
   return ms < 10000 ? "fast" : ms < 20000 ? "slow" : "late";
 }
 
+// 活动只属于当前轮次。换轮、结束或切换会话时随 turnClock 一起丢弃。
+function orbitRecordActivity(threadId, turnId, phase, id, started, at) {
+  const state = codexPlusUsageState;
+  const clock = state.turnClock;
+  if (!state.running || !state.showRequest || !clock || clock.ended ||
+      codexPlusUsageValidThreadId(threadId) !== state.threadId ||
+      (turnId && turnId !== clock.id) || (at != null && (!Number.isFinite(at) || at < clock.started)) ||
+      (!turnId && at == null)) return;
+
+  if (phase === "compacting" && !started && !id) {
+    // session/compacted 只表示完成，不能倒推出压缩何时开始。
+    if (!clock.compaction || at < clock.compaction.at) return;
+    id = clock.compaction.id;
+  }
+  if (typeof id !== "string" || !id.trim()) return;
+  const finished = clock.finishedItems ??= new Set();
+  if (finished.has(id)) return;
+  if (!started) finished.add(id);
+  if (phase === "compacting") {
+    if (started) clock.compaction ??= {id, at};
+    else if (clock.compaction?.id === id) clock.compaction = null;
+  } else {
+    const tools = clock.tools ??= new Set();
+    // 并行工具从第一个开始连续计时，直到最后一个返回。
+    if (started) {
+      if (!tools.size || (tools.has(id) && clock.toolStart == null)) clock.toolStart = at;
+      tools.add(id);
+    } else {
+      tools.delete(id);
+    }
+  }
+  codexPlusUsageRenderRelay();
+}
+
+function orbitRecordItem(params, started) {
+  const item = params?.item;
+  const compact = item?.type === "contextCompaction";
+  if (!compact && !["commandExecution", "mcpToolCall", "dynamicToolCall", "fileChange", "webSearch"].includes(item?.type)) return;
+  // 原生通知不一定有阶段时间戳，不能把收到通知的时间当成开始时间。
+  const at = started ? item.startedAtMs : item.completedAtMs;
+  orbitRecordActivity(params.threadId, params.turnId, compact ? "compacting" : "tool",
+    item.id, started, Number.isFinite(at) ? at : null);
+}
+
 // 错误原文可能包含模型、账号和 URL。只展示可识别的原因，不回显上游文本。
 function orbitRequestReason(request) {
   const attempt = request.attemptDetails?.at(-1);
@@ -76,7 +120,7 @@ function createCodexPlusUsageModelStatus(ctx) {
   const labels = {
     idle: "空闲", requesting: "请求中", waiting: "请求中",
     generating: "生成中", cancelling: "取消中", unavailable: "状态不可用",
-    loading: "正在同步",
+    loading: "正在同步", processing: "处理中", tool: "工具执行中", compacting: "上下文压缩中",
   };
   let active = true;
   let thread = "";
@@ -91,6 +135,8 @@ function createCodexPlusUsageModelStatus(ctx) {
   let readings;
   let status = "loading";
   let inFlight = false;
+  let checkingTurn = "";
+  let nextTurnCheck = 0;
   const billingByProvider = new Map();
   const billingNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
 
@@ -209,20 +255,30 @@ function createCodexPlusUsageModelStatus(ctx) {
     const running = requests.filter(r => !r.id || !history.some(row => row.id === r.id));
     const request = selectedRequest(running) || running[0];
     const now = Date.now();
+    const clock = codexPlusUsageState.turnClock;
+    const working = clock && !clock.ended && Number.isFinite(clock.started) && clock.started <= now &&
+      !(ledger?.latestTurn && ledger.latestTurn !== clock.id && ledger.latestAt > clock.at);
+    let timerStart, timerMs;
     let phase = status, label = labels[status], detail = "", error = "", live = null, band = "";
     if (request) {
-      const elapsed = request.startedAtMs > 0 ? Math.max(0, now - request.startedAtMs) : null;
+      timerStart = request.startedAtMs;
+      const elapsed = Number.isFinite(timerStart) && timerStart > 0 ? Math.max(0, now - timerStart) : null;
       const retries = Number(request.autoRetries) || 0;
       phase = request.phase || "requesting";
-      if (retries && (phase === "waiting" || phase === "requesting")) phase = "retrying";
-      label = phase === "retrying" ? `重试中 ×${Math.max(1, retries)}`
+      // autoRetries 是累计次数，不代表网关还在等待重试。
+      label = phase === "retrying" ? (retries > 0 ? `重试中 ×${retries}` : "重试中")
         : phase === "waiting" && request.attempts === 0 ? "等待调度" : labels[phase] || "请求中";
       const first = Number.isFinite(request.firstTokenMs) && request.firstTokenMs >= 0
         ? request.firstTokenMs : null;
       const ms = elapsed == null ? null : Math.max(first ?? 0, elapsed);
+      timerMs = ms;
+      if (ms == null && working) {
+        timerStart = clock.started;
+        timerMs = now - timerStart;
+      }
       const waiting = phase === "waiting" || phase === "requesting" || phase === "retrying";
       detail = [first == null ? "" : `首字 ${orbitRequestTime(first)}`,
-        ms == null ? "" : `总 ${orbitRequestTime(ms)}`,
+        timerMs == null ? "" : `${ms == null ? "本轮" : "总"} ${orbitRequestTime(timerMs)}`,
         running.length > 1 ? `+${running.length-1}` : ""].filter(Boolean).join(" · ");
       if (phase === "retrying" || retries || request.attemptDetails?.length || request.retryReasons?.length) {
         const reason = orbitRequestReason(request);
@@ -231,6 +287,17 @@ function createCodexPlusUsageModelStatus(ctx) {
       // 圆点只表示首字等待时间。重试不重置计时，收到首字后不再跟着总耗时变化。
       band = orbitLatencyBand(first ?? (waiting ? ms : null));
       live = {label, first, ms, tps:null, retries, reason:error};
+    } else if (working) {
+      phase = clock.compaction ? "compacting" : clock.tools?.size ? "tool" : "processing";
+      label = labels[phase];
+      const at = clock.compaction ? clock.compaction.at : clock.tools?.size ? clock.toolStart : null;
+      const timed = Number.isFinite(at) && at <= now;
+      timerStart = timed ? at : clock.started;
+      timerMs = now - timerStart;
+      detail = `${timed ? "已用" : "本轮"} ${orbitRequestTime(timerMs)}`;
+    } else if (phase === "idle" && checkingTurn && checkingTurn === thread) {
+      phase = "loading";
+      label = labels[phase];
     } else if (phase === "idle") {
       const last = history[0];
       if (last && now >= last.at && now - last.at < orbitRequestHoldMs) {
@@ -246,11 +313,11 @@ function createCodexPlusUsageModelStatus(ctx) {
     }
     const summary = {phase, label, detail, band, error, median, measured, count:history.length,
       parallel:running.length > 1 ? `同会话另有 ${running.length-1} 个请求` : ""};
-    if (live?.ms != null && Number.isFinite(request.startedAtMs)) {
-      // 与耗时的四舍五入边界对齐。即使某一帧延迟，也从请求开始时间重新定位。
-      const step = orbitRequestStep(live.ms);
-      summary.nextTickAt = request.startedAtMs + (Math.round(live.ms / step) + 0.5) * step;
-      summary.liveMs = live.ms;
+    if (timerMs != null) {
+      // 所有阶段按真实起点走秒，只有模型请求才更新面板首行。
+      const step = orbitRequestStep(timerMs);
+      summary.nextTickAt = timerStart + (Math.round(timerMs / step) + 0.5) * step;
+      if (live?.ms != null) summary.liveMs = live.ms;
     }
     if (!expanded) return summary;
     const full = text(request?.model || model);
@@ -269,6 +336,7 @@ function createCodexPlusUsageModelStatus(ctx) {
       thread = currentThread;
       requests = [];
       readings = null;
+      nextTurnCheck = 0;
       status = thread ? "loading" : "idle";
     }
     const selection = [...document.querySelectorAll("[data-codex-composer-root] [data-model-selection-label]")]
@@ -307,8 +375,21 @@ function createCodexPlusUsageModelStatus(ctx) {
       const live = await ctx.call("/proxy-status", {}, { timeout: 2500 });
       if (!active || normalizeThread(codexPlusUsageState.threadId) !== polledThread) return;
       if (live?.status !== "ok" || !Array.isArray(live.requests)) throw new Error("Invalid proxy status");
+      const clock = codexPlusUsageState.turnClock;
+      const hadRequest = requests.some(r => !clock?.ended || r.startedAtMs > clock.at);
       requests = live.requests.filter(sameThread).sort((a, b) => b.startedAtMs - a.startedAtMs);
       status = "idle";
+      // 会话通知可能滞后或漏发。只在请求空档低频核对轮次边界，不用超时猜测结束。
+      if (codexPlusUsageState.showRequest && !requests.length && checkingTurn !== thread &&
+          (hadRequest || clock?.ended === false) && Date.now() >= nextTurnCheck) {
+        checkingTurn = thread;
+        nextTurnCheck = Date.now() + 10000;
+        void remixRestoreTurnTime(thread).finally(() => {
+          if (!active || checkingTurn !== polledThread) return;
+          checkingTurn = "";
+          if (thread === polledThread) codexPlusUsageRenderRelay();
+        });
+      }
     } catch (e) {
       if (active && thread === polledThread) {
         requests = [];

@@ -73,6 +73,11 @@
         const threadId = meta?.sessionId;
         if (["turn/start", "turn/complete", "turn/aborted"].includes(event?.type)) {
           remixRecordTurnTime(threadId, id, event.type, Date.parse(event.time), data?.durationMs);
+        } else if (event?.type === "tool/call" || event?.type === "tool/result") {
+          orbitRecordActivity(threadId, id, "tool", data?.callId, event.type === "tool/call",
+            event.time == null ? null : Date.parse(event.time));
+        } else if (event?.type === "session/compacted") {
+          orbitRecordActivity(threadId, id, "compacting", null, false, Date.parse(event.time));
         }
         if (event?.type === "turn/start") codexPlusUsageTrackCompactTurn(threadId, id, Date.parse(event.time));
         if (event?.type === "turn/complete") void codexPlusUsageAutoCompact(threadId, id);
@@ -83,13 +88,18 @@
           codexPlusUsageState.parts?.context.cancelCompact();
         }
       });
+      const disposeItemStart = ctx.on("codex/item/started", params => orbitRecordItem(params, true));
+      const disposeItemEnd = ctx.on("codex/item/completed", params => orbitRecordItem(params, false));
       const disposeLegacyStart = ctx.on("codex/turn/started", (params) => {
-        codexPlusUsageTrackCompactTurn(params?.threadId, params?.turn?.id);
+        const turn = params?.turn;
+        const timestamp = turn?.startedAt;
+        const started = Number.isFinite(turn?.startedAtMs) ? turn.startedAtMs
+          : Number.isFinite(timestamp) ? (timestamp < 1e12 ? timestamp * 1000 : timestamp) : Date.now();
+        remixRecordTurnTime(params?.threadId, turn?.id, "turn/start", started);
+        codexPlusUsageTrackCompactTurn(params?.threadId, turn?.id, Date.now());
       });
       const disposeLegacyCompletion = ctx.on("codex/turn/completed", (params) => {
-        if (Number.isFinite(params?.turn?.durationMs)) {
-          remixRecordTurnTime(params.threadId, params.turn.id, "turn/complete", Date.now(), params.turn.durationMs);
-        }
+        remixRecordTurnTime(params?.threadId, params?.turn?.id, "turn/complete", Date.now(), params?.turn?.durationMs);
         codexPlusUsageNoteTurnCompleted(params?.threadId);
         if (params?.turn?.status === "completed") void codexPlusUsageAutoCompact(params.threadId, params.turn.id);
       });
@@ -106,6 +116,8 @@
         modelStatus.dispose();
         codexPlusUsageHost.relay = () => null;
         disposeRelay?.();
+        disposeItemStart?.();
+        disposeItemEnd?.();
         disposeLegacyStart?.();
         disposeSessionEvent?.();
         disposeLegacyCompletion?.();

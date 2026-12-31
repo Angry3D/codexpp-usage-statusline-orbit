@@ -31,6 +31,7 @@
       remixReindexCalls(ledger);
     }
     codexPlusUsageRender(codexPlusUsageSnapshot(state.cache.get(state.threadId)));
+    codexPlusUsageRenderRelay();
   }
 
   async function remixRestoreTurnTime(threadId) {
