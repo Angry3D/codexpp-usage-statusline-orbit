@@ -75,6 +75,7 @@
         justify-content:flex-end;padding:0 2px 2px;--fast:var(--orbit-teal);
         --slow:light-dark(#905700,#ffcc77);--late:light-dark(#b22632,#ff949b);
       }
+      #orbit-request .codex-plus-usage-group{pointer-events:auto}
       #orbit-request .codex-plus-usage-group>button{min-height:24px;padding:2px 11px;gap:7px;border-radius:20px;white-space:nowrap;flex-wrap:nowrap}
       #orbit-request .codex-plus-usage-value{flex:none}
       #orbit-request .orbit-meta:empty{display:none}

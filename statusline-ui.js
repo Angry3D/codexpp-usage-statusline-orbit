@@ -390,6 +390,7 @@
     parts.context.popover.append(parts.context.pending, actions);
     remixBuildView(parts.context,"context");
     const inside = target => node.contains(target) || codexPlusUsageState.above.contains(target);
+    const cancelPress = orbitBindRequestToggle(parts.relay.item, () => codexPlusUsageOpenPopover(node, "relay"));
 
     const clickHandler = (event) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -399,7 +400,7 @@
         return;
       }
       const button = target?.closest(".codex-plus-usage-item[data-usage]");
-      if (button && inside(button)) {
+      if (button && node.contains(button)) {
         event.preventDefault();
         codexPlusUsageOpenPopover(node, button.dataset.usage);
       } else if (!inside(event.target)) {
@@ -440,6 +441,7 @@
     };
     document.addEventListener("click", clickHandler);
     const dismiss = event => {
+      if (event.type === "blur") cancelPress();
       if (event.type === "blur" || !inside(event.target)) codexPlusUsageOpenPopover(node,"");
     };
     const resize = () => {
@@ -470,6 +472,33 @@
     codexPlusUsageState.parts = parts;
     codexPlusUsageRenderRelay();
     return parts;
+  }
+
+  function orbitBindRequestToggle(item, toggle) {
+    // 计时文案可能在按下后缩短，插槽重新挂载还会让浏览器取消随后的 click。
+    let press = null;
+    const cancel = () => { press = null; };
+    item.onpointerdown = event => {
+      if (event.pointerType !== "mouse" || event.button !== 0) return;
+      press = {id:event.pointerId, thread:codexPlusUsageState.threadId, x:event.clientX, y:event.clientY};
+      item.setPointerCapture(event.pointerId);
+    };
+    item.onpointercancel = cancel;
+    item.onpointerup = event => {
+      if (!press || press.id !== event.pointerId) return;
+      const start = press;
+      cancel();
+      if (event.button !== 0 || start.thread !== codexPlusUsageState.threadId) return;
+      const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4;
+      if (moved && !item.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+      toggle();
+    };
+    item.onclick = event => {
+      event.stopPropagation();
+      // 鼠标已在松开时处理；键盘、读屏和触摸仍沿用按钮原生激活。
+      if (event.pointerType !== "mouse" || !event.detail) toggle();
+    };
+    return cancel;
   }
 
   function orbitFitRequestPanel(relay) {
