@@ -14,6 +14,7 @@
       types: ["turn/start", "turn/complete", "turn/aborted"], fromEnd: true, limit: 2,
     }) : null;
     codexPlusUsageHost.rolloutTurnEvents = id => ctx.backend.call("rolloutTurnEvents", { id });
+    codexPlusUsageHost.rolloutCompactions = id => ctx.backend.call("rolloutCompactions", { id });
     codexPlusUsageHost.usageEvents = canQuery ? id => query.listEvents(id, {
       types: ["token/usage"], fromEnd: true, limit: 8,
     }) : null;

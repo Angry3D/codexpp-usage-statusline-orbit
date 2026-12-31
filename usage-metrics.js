@@ -1,6 +1,6 @@
   /** 请求总耗时和首字后的采样窗口分别校验。 */
   const codexPlusUsageMinTimingWindowMs = 50;
-  const remixMinDecodeMs = 500;
+  const remixMinDecodeMs = 250;
   // 网关与会话文件分别记时，同一次请求的网关结束时间可能稍晚于用量事件。
   const remixLogSkewMs = 250;
   /** 单路模型流不可能达到这个量级；超过时按整块回放等异常遥测丢弃。 */
@@ -90,43 +90,62 @@
     return outputTokens / (elapsedMs / 1000) <= codexPlusUsageMaxPlausibleTps;
   }
 
-  // 首字到结束可能只是一次集中下发。与实时采样使用同一最短观测窗口。
-  function remixCanMeasureDecode(output,ms,first,baseline) {
-    const span = ms-first;
-    if (!Number.isFinite(first) || first < 0 || span < remixMinDecodeMs || !codexPlusUsageTimingSampleIsPlausible(output,span)) return false;
-    // 长时间等首字后集中到达，测到的可能是传输时间，不参与生成速度统计。
-    if (span < ms * .05 || (span < ms * .2 && output * 1000 / span > 4 * (baseline || 100))) return false;
-    return true;
+  function remixDecodeRate(output, ms, first) {
+    const span = ms - first;
+    if (!Number.isFinite(ms) || !Number.isFinite(first) || first < 0 || span < remixMinDecodeMs ||
+        !codexPlusUsageTimingSampleIsPlausible(output, span)) return null;
+    return output * 1000 / span;
+  }
+
+  function remixCanMeasureDecode(output, ms, first, baseline) {
+    const rate = remixDecodeRate(output, ms, first);
+    if (rate == null) return false;
+    const span = ms - first;
+    // 等首字很久不等于集中下发。历史中位数只判断可信度，不替代本次实测值。
+    if (span < ms * .05) return Number.isFinite(baseline) && rate <= 2 * baseline;
+    return span >= ms * .2 || rate <= 4 * Math.min(baseline ?? 100, 100);
   }
 
   function remixRequestTiming(r) {
-    return { id:r.id, end:r.timestampMs, ms:r.durationMs, first:r.stream ? r.firstTokenMs : null,
-      useCall:r.useCall || r.attempts > 1 };
+    return { id:r.id, end:r.timestampMs, ms:r.durationMs, first:r.stream && !r.compaction ? r.firstTokenMs : null,
+      compaction:!!r.compaction,
+      useCall:r.attempts > 1 || r.autoRetries > 0 || r.useCall };
   }
 
   function remixRequestSpeed(output,timing) {
-    if (!timing || timing.useCall) return null;
+    if (!timing || timing.compaction || timing.useCall) return null;
     const {ms,first} = timing;
-    return remixCanMeasureDecode(output,ms,first) ? output * 1000 / (ms-first) : null;
+    // 日志和缓存中的 false 表示已通过历史校验；没有判断结果时按无历史处理。
+    if (timing.useCall == null && !remixCanMeasureDecode(output,ms,first)) return null;
+    return remixDecodeRate(output,ms,first);
   }
 
-  function remixBaseline(requests,model,start=0) {
+  function remixBaseline(requests,request,start=0) {
+    if (!request.model) return null;
+    const before = request.timestampMs ?? request.startedAtMs;
+    const seen = new Set([request.id]);
     const rates = [];
     for (let i=start;i<requests.length;i++) {
       const r = requests[i];
-      if (r.model !== model || !r.success || !r.stream || r.attempts > 1 || !remixCanMeasureDecode(r.usage?.outputTokens,r.durationMs,r.firstTokenMs)) continue;
-      rates.push(r.usage.outputTokens*1000/(r.durationMs-r.firstTokenMs));
+      if (!r.id || r.compaction || seen.has(r.id) || r.model !== request.model || !(r.timestampMs > 0 && r.timestampMs < before) ||
+          !r.success || r.state === "running" || r.state === "failed" || !r.stream || r.attempts > 1 || r.autoRetries > 0) continue;
+      // 不传历史基准，避免短窗口的例外样本反过来放宽后续判断。
+      const output = r.usage?.outputTokens;
+      if (!remixCanMeasureDecode(output,r.durationMs,r.firstTokenMs)) continue;
+      seen.add(r.id);
+      rates.push(remixDecodeRate(output,r.durationMs,r.firstTokenMs));
       if (rates.length === 9) break;
     }
     if (rates.length < 3) return null;
     rates.sort((a,b)=>a-b);
-    return rates[Math.floor(rates.length/2)];
+    const mid = Math.floor(rates.length / 2);
+    return rates.length % 2 ? rates[mid] : (rates[mid-1] + rates[mid]) / 2;
   }
 
   // 只持久化与会话用量核对过的计时。恢复时按时间和输入、输出再次校验。
   function remixSaveTimings(storage,threadId,ledger) {
     const rows = ledger.recent.filter(c=>c.timing).map(({at,input,output,timing:t})=>
-      [at,input,output,t.id,t.end,t.ms,t.first,t.useCall]);
+      [at,input,output,t.id,t.end,t.ms,t.first,t.useCall,...(t.compaction ? [true] : [])]);
     if (!rows.length) return;
     const key = `timings1:${threadId}`;
     const old = remixCachedTimings(storage,key);
@@ -146,7 +165,7 @@
 
   function remixCachedTimings(storage,key) {
     const rows = storage.get(key);
-    return Array.isArray(rows) ? rows.filter(row=>Array.isArray(row) && row.length === 8 &&
+    return Array.isArray(rows) ? rows.filter(row=>Array.isArray(row) && (row.length === 8 || (row.length === 9 && row[8] === true)) &&
       [row[0],row[1],row[2],row[4],row[5]].every(Number.isFinite)) : [];
   }
 
@@ -172,15 +191,29 @@
     for (const c of ledger.recent) {
       const row = ledger.restored?.get(c.at);
       if (!c.timing && row && row[1] === c.input && row[2] === c.output) {
-        const [,,,id,end,ms,first,useCall] = row;
-        c.timing = {id,end,ms,first,useCall};
+        const [,,,id,end,ms,first,useCall,compaction=false] = row;
+        c.timing = {id,end,ms,first,useCall,compaction};
         ledger.version++;
       }
     }
     const paired = new Map(candidates.filter(c => c.timing).map(c => [c.timing.id, c]));
     let changed = false;
     for (const r of requests) {
-      if (!r.success || !r.usage || !(r.durationMs > 0) || paired.has(r.id)) continue;
+      if (!r.success || !r.usage || !(r.durationMs > 0)) continue;
+      const existing = paired.get(r.id);
+      if (existing) {
+        // 压缩证据可能晚于计时落盘。只用同一笔完整日志更新测速资格。
+        const timing = remixRequestTiming(r);
+        const old = existing.timing;
+        if (existing.input === r.usage.inputTokens && existing.output === r.usage.outputTokens &&
+            old.end === timing.end && old.ms === timing.ms &&
+            (old.compaction !== timing.compaction || (old.first === timing.first && old.useCall !== timing.useCall))) {
+          existing.timing = timing;
+          changed = true;
+          ledger.version++;
+        }
+        continue;
+      }
       // 工具执行可能推迟 token_count 落盘。以轮次和先后顺序为界，不限为几秒内。
       let match, distance = Infinity;
       for (const call of candidates) {
@@ -219,7 +252,7 @@
     ledger.timingVersion = ledger.version;
     if (changed && threadId) orbitTryCache(storage => remixSaveTimings(storage,threadId,ledger));
     if (!ledger.latestTurn) return;
-    const matched = calls.filter(c => c.timing).sort((a,b) => a.timing.end - b.timing.end);
+    const matched = calls.filter(c => c.timing && !c.timing.compaction).sort((a,b) => a.timing.end - b.timing.end);
     let modelMs = 0, start = Infinity, tokens = 0, callMs = 0;
     let firstMs = 0, streams = 0, decodeMs = 0, decoded = 0;
     for (let i = matched.length - 1; i >= 0; --i) {
@@ -234,7 +267,7 @@
     }
     ledger.timingTotals = { tokens, callMs, firstMs, streams, decoded, decodeMs };
     ledger.timing = {
-      modelMs: modelMs || null, partialTiming: matched.length < calls.length || decoded !== tokens,
+      modelMs: modelMs || null, partialTiming: calls.some(c => !c.timing) || decoded !== tokens,
       decodeSpeed: decodeMs ? decoded * 1000 / decodeMs : null,
       // 保留已对外提供的快照字段，界面不再使用它作为速度读数。
       callTps: callMs ? tokens * 1000 / callMs : null,
@@ -312,7 +345,7 @@
       remixAddUsage(current, usage);
       // 分段历史的累计数已经包含这笔旧请求，只补逐笔明细和本轮，不再加到会话上。
       if (!((session.missingHistory || session.verified) && usage.at <= ledger.through)) remixAddUsage(session, usage);
-      sample(usage.output, usage.timing);
+      if (!r.compaction) sample(usage.output, usage.timing);
     }
     if (live?.phase === "generating") {
       const output = Number.isFinite(live.estimatedOutputTokens) ? live.estimatedOutputTokens : 0;

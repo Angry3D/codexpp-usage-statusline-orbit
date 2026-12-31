@@ -50,6 +50,13 @@ function consume(state, line) {
   else if (type === "token_usage_record") {
     state.turn = q.turn_id;
     state.extra = 0;
+  } else if (type === "event_msg" && q.type === "item_completed" && q.item?.type === "ContextCompaction") {
+    // 只传明确的起止时间，不传压缩摘要，也不从用量回落推断压缩。
+    const {started_at_ms:start, completed_at_ms:end} = q;
+    if (Number.isSafeInteger(start) && start > 0 && Number.isSafeInteger(end) && end > start) {
+      state.compactions.push({start,end});
+      if (state.compactions.length > 100) state.compactions.shift();
+    }
   } else if (type === "event_msg" && ["task_started", "task_complete", "turn_aborted"].includes(q.type)) {
     if (typeof q.turn_id !== "string" || !q.turn_id || !Number.isFinite(Date.parse(timestamp))) return;
     const start = q.type === "task_started";
@@ -89,14 +96,15 @@ function consume(state, line) {
 
 async function update(id) {
   const path = readRows("state_5.sqlite", "SELECT rollout_path FROM threads WHERE id=?", id)[0]?.rollout_path;
-  if (!path) return { rows: [], usageEvents: [], turnEvents: [] };
+  if (!path) return { rows: [], usageEvents: [], turnEvents: [], compactions: [] };
   const fd = await open(path,"r");
   let state = cache.get(id);
   try {
     const {size,ino} = await fd.stat();
     if (state?.path !== path || state.ino !== ino || size < state.offset) {
-      state = {path,ino,offset:0,reasoning:0,history:0,extra:0,rows:[],usageEvents:[],turnEvents:[]};
-    } else state = {...state,rows:state.rows.slice(),usageEvents:state.usageEvents.slice(),turnEvents:state.turnEvents.slice()};
+      state = {path,ino,offset:0,reasoning:0,history:0,extra:0,rows:[],usageEvents:[],turnEvents:[],compactions:[]};
+    } else state = {...state,rows:state.rows.slice(),usageEvents:state.usageEvents.slice(),
+      turnEvents:state.turnEvents.slice(),compactions:state.compactions.slice()};
     // 固定读取边界，写到一半的最后一行留给下次增量读取。
     if (size > state.offset) {
       const stream = fd.createReadStream({start:state.offset,end:size-1,autoClose:false,highWaterMark:262144});
@@ -135,6 +143,10 @@ export async function rolloutUsageEvents(id) {
 
 export async function rolloutTurnEvents(id) {
   return (await readRollout(id)).turnEvents;
+}
+
+export async function rolloutCompactions(id) {
+  return (await readRollout(id)).compactions;
 }
 
 export async function compactUsage(id) {

@@ -658,8 +658,12 @@
       const reason = !live && !entry.failed && entry.reason ? `上次：${entry.reason}` : entry.reason;
       const hint = [completed?.exact,retry,reason].filter(Boolean).join(" · ");
       if (time.title !== hint) time.title = hint;
-      set(badge,entry.failed ? "失败" : !live && entry.retries ? `×${entry.retries}` : "");
-      band(badge,entry.failed ? "late" : "slow");
+      // 压缩没有首字读数，合并前两列显示时间和类型，保留总耗时列的位置。
+      const compact = !!entry.compaction;
+      if (time.colSpan !== (compact ? 2 : 1)) time.colSpan = compact ? 2 : 1;
+      if (first.hidden !== compact) first.hidden = compact;
+      set(badge,compact ? "上下文压缩" : entry.failed ? "失败" : !live && entry.retries ? `×${entry.retries}` : "");
+      band(badge,compact ? "" : entry.failed ? "late" : "slow");
       set(first,orbitRequestTime(entry.first));
       band(first,orbitLatencyBand(entry.first));
       set(total,orbitRequestTime(entry.ms));

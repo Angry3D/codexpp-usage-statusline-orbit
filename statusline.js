@@ -502,14 +502,80 @@
     void codexPlusUsageRefreshLiveTurnUsage(current);
   }
 
+  // 只匹配同会话中起止边界都吻合的唯一请求。缺首字、没有用量都不是压缩证据。
+  function orbitCompactionRequest(requests, start, end) {
+    if (!Number.isSafeInteger(start) || start <= 0) return null;
+    let match;
+    for (const r of requests) {
+      if (!r.id) continue;
+      const at = r.startedAtMs ?? (r.timestampMs - r.durationMs);
+      if (!Number.isFinite(at) || at < start - remixLogSkewMs || at > start + 1000) continue;
+      if (end != null && (!r.success || r.state === "running" || !Number.isFinite(r.timestampMs) ||
+          !(at < end && r.timestampMs > start && r.timestampMs > at)
+          || r.timestampMs < end - 1000 || r.timestampMs > end + remixLogSkewMs)) continue;
+      if (match && match.id !== r.id) return null;
+      match ??= r;
+    }
+    return match;
+  }
+
+  function orbitRememberCompactions(threadId, ranges) {
+    const state = codexPlusUsageState;
+    const previous = state.cache.get(threadId);
+    const compactions = new Map((previous?.compactions || []).map(c => [c.start,c]));
+    let changed = false;
+    for (const {start,end} of ranges) {
+      if (!Number.isSafeInteger(start) || start <= 0 || !Number.isSafeInteger(end) || end <= start ||
+          compactions.get(start)?.end === end) continue;
+      compactions.set(start,{start,end});
+      changed = true;
+    }
+    if (!changed) return;
+    // 完成事件和网关记录都可能先到。补齐证据后重新核对已显示的请求。
+    codexPlusUsageRemember(threadId,{threadId,events:[],...previous,
+      compactions:[...compactions.values()].sort((a,b)=>a.end-b.end).slice(-100)});
+    if (threadId === state.threadId) {
+      codexPlusUsageRenderRelay();
+      codexPlusUsageRender(codexPlusUsageSnapshot(state.cache.get(threadId)));
+    }
+  }
+
+  async function orbitReadCompactions(threadId, check, latest) {
+    if (!codexPlusUsageHost.rolloutCompactions || !latest || check.pending || latest <= check.through ||
+        Date.now() < check.retryAt) return;
+    check.pending = true;
+    // 新请求完成时才增量核对；刚写入的请求下一拍再查一次，避免漏掉迟到的完成事件。
+    const through = Date.now() - codexPlusUsageActiveIntervalMs;
+    try {
+      const ranges = await codexPlusUsageHost.rolloutCompactions(threadId);
+      if (!codexPlusUsageState.running || codexPlusUsageState.cache.get(threadId)?.compactionCheck !== check) return;
+      check.through = Math.min(latest,through);
+      if (Array.isArray(ranges)) orbitRememberCompactions(threadId,ranges);
+    } catch (error) {
+      check.retryAt = Date.now() + 30000;
+      codexPlusUsageDiagnoseOnce("usage_compactions_failed",error?.name,{errorName:error?.name});
+    } finally {
+      check.pending = false;
+    }
+  }
+
   function codexPlusUsageRemember(threadId, update) {
     const bundle = Array.isArray(update) ? { events: update } : update;
     if (!bundle) return;
     const previous = codexPlusUsageState.cache.get(threadId);
     const incomingRequests = Array.isArray(bundle.requests)
       ? bundle.requests.filter(request => codexPlusUsageValidThreadId(request.threadId) === threadId)
-        .map(request => ({...request,threadId})).sort((a,b) => b.timestampMs - a.timestampMs)
+        .map(request => ({...request,threadId,compaction:false})).sort((a,b) => b.timestampMs - a.timestampMs)
       : [];
+    const compactions = bundle.compactions ?? previous?.compactions ?? [];
+    if (compactions.length && incomingRequests.length) {
+      const ids = new Set();
+      for (const {start,end} of compactions) {
+        const match = orbitCompactionRequest(incomingRequests,start,end);
+        if (match) ids.add(match.id);
+      }
+      for (const r of incomingRequests) r.compaction = ids.has(r.id);
+    }
     // 请求完成事件和 request-log 落盘不是同一时刻。临时空结果或读取失败时保留
     // 本会话最近一组可计算的速度样本，避免轮次刚结束时 TPS 跳成 `--`。
     const old = previous?.requests || [];
@@ -517,7 +583,7 @@
       incomingRequests.some((r,i) => {
         const prev = old[i];
         return r.id !== prev.id || r.success !== prev.success || r.model !== prev.model || r.stream !== prev.stream
-          || r.state !== prev.state || r.statusCode !== prev.statusCode || r.autoRetries !== prev.autoRetries
+          || r.state !== prev.state || r.compaction !== prev.compaction || r.statusCode !== prev.statusCode || r.autoRetries !== prev.autoRetries
           || r.relayName !== prev.relayName || r.relayId !== prev.relayId
           || r.startedAtMs !== prev.startedAtMs || r.timestampMs !== prev.timestampMs || r.attempts !== prev.attempts
           || r.durationMs !== prev.durationMs || r.firstTokenMs !== prev.firstTokenMs
@@ -527,18 +593,21 @@
       })) ? incomingRequests : old;
     if (requests !== old) {
       for (const [index,r] of requests.entries()) {
-        if (!r.success || !r.usage) continue;
-        const baseline = remixBaseline(requests,r.model,index+1);
+        if (!r.success || !r.usage || r.compaction) continue;
+        const baseline = remixBaseline(requests,r,index+1);
         r.useCall = !r.stream || r.attempts > 1 || !remixCanMeasureDecode(r.usage.outputTokens,r.durationMs,r.firstTokenMs,baseline);
       }
     }
     const ledger = codexPlusUsageState.tokenUsage.get(threadId);
     if (requests !== old || ledger?.version !== previous?.timingVersion) remixTurnTiming(ledger, requests, threadId);
     codexPlusUsageState.cache.delete(threadId);
-    codexPlusUsageState.cache.set(threadId, { ...bundle, requests, timingVersion:ledger?.version, events: bundle.events.length ? bundle.events.slice(-24) : previous?.events || [] });
+    const compactionCheck = previous?.compactionCheck ?? {through:0,retryAt:0};
+    codexPlusUsageState.cache.set(threadId, { ...bundle, requests, compactions, compactionCheck,
+      timingVersion:ledger?.version, events: bundle.events.length ? bundle.events.slice(-24) : previous?.events || [] });
     if (codexPlusUsageState.cache.size > 32) {
       codexPlusUsageState.cache.delete(codexPlusUsageState.cache.keys().next().value);
     }
+    void orbitReadCompactions(threadId,compactionCheck,requests.find(r => r.success)?.timestampMs);
   }
 
   /** 只观察输入框结构和会话标识，忽略状态栏自身的写入，避免自喂循环。 */

@@ -16,9 +16,9 @@
       return {points,start,end,average:r?.average};
     }
 
-    // 请求序号取自完整轮次，缺计时的请求占一个位置，但不拿均值补点。
-    const recorded = snapshot?.speedTurn === ledger?.latestTurn ? ledger?.calls || [] : [];
-    const pending = snapshot?.extra?.filter(c => !c.streaming) || [];
+    // 压缩不占测速序号；正常请求缺计时仍保留空位，不拿均值补点。
+    const recorded = snapshot?.speedTurn === ledger?.latestTurn ? ledger?.calls?.filter(c => !c.timing?.compaction) || [] : [];
+    const pending = snapshot?.extra?.filter(c => !c.streaming && !c.timing?.compaction) || [];
     const calls = pending.length ? [...recorded,...pending].sort((a,b)=>a.at-b.at) : recorded;
     const active = r?.id && r.phase !== "done";
     const total = calls.length + (active ? 1 : 0);

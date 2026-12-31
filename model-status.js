@@ -26,7 +26,7 @@ function orbitLatencyBand(ms) {
 function orbitRecordActivity(threadId, turnId, phase, id, started, at) {
   const state = codexPlusUsageState;
   const clock = state.turnClock;
-  if (!state.running || !state.showRequest || !clock || clock.ended ||
+  if (!state.running || (!state.showRequest && phase !== "compacting") || !clock || clock.ended ||
       codexPlusUsageValidThreadId(threadId) !== state.threadId ||
       (turnId && turnId !== clock.id) || (at != null && (!Number.isFinite(at) || at < clock.started)) ||
       (!turnId && at == null)) return;
@@ -42,7 +42,11 @@ function orbitRecordActivity(threadId, turnId, phase, id, started, at) {
   if (!started) finished.add(id);
   if (phase === "compacting") {
     if (started) clock.compaction ??= {id, at};
-    else if (clock.compaction?.id === id) clock.compaction = null;
+    else if (clock.compaction?.id === id) {
+      const start = clock.compaction.at;
+      clock.compaction = null;
+      orbitRememberCompactions(state.threadId,[{start,end:at}]);
+    }
   } else {
     const tools = clock.tools ??= new Set();
     // 并行工具从第一个开始连续计时，直到最后一个返回。
@@ -60,6 +64,11 @@ function orbitRecordItem(params, started) {
   const item = params?.item;
   const compact = item?.type === "contextCompaction";
   if (!compact && !["commandExecution", "mcpToolCall", "dynamicToolCall", "fileChange", "webSearch"].includes(item?.type)) return;
+  // 进入会话时压缩可能已开始；完整的完成通知本身就能提供两个边界。
+  const state = codexPlusUsageState;
+  if (compact && !started && state.running && state.threadId && codexPlusUsageValidThreadId(params.threadId) === state.threadId) {
+    orbitRememberCompactions(state.threadId,[{start:item.startedAtMs,end:item.completedAtMs}]);
+  }
   // 原生通知不一定有阶段时间戳，不能把收到通知的时间当成开始时间。
   const at = started ? item.startedAtMs : item.completedAtMs;
   orbitRecordActivity(params.threadId, params.turnId, compact ? "compacting" : "tool",
@@ -87,7 +96,7 @@ function orbitRequestRow(timing, output, request) {
   const retries = Number(request?.autoRetries) || 0;
   const reason = failed || retries ? orbitRequestReason(request) : "";
   return {
-    id:timing.id, at:timing.end, ms, first, failed, retries,
+    id:timing.id, at:timing.end, ms, first, failed, retries, compaction:!!timing.compaction,
     reason:reason || (failed ? "请求失败" : ""),
     tps:failed || retries || first == null ? null : remixRequestSpeed(output, timing),
   };
@@ -132,6 +141,7 @@ function createCodexPlusUsageModelStatus(ctx) {
   let catalogGroups = new Map();
   let catalogModels = new Map();
   let requests = [];
+  let compactRequestId;
   let readings;
   let status = "loading";
   let inFlight = false;
@@ -252,23 +262,26 @@ function createCodexPlusUsageModelStatus(ctx) {
       readings = {source:recent, ledger, version:ledger?.version, ...orbitRequestHistory(recent || [], ledger)};
     }
     const {history, median, measured} = readings;
-    const running = requests.filter(r => !r.id || !history.some(row => row.id === r.id));
+    const clock = codexPlusUsageState.turnClock;
+    // 完成通知可能比下一次网关轮询先到，已结束的压缩不能闪回「请求中」。
+    const running = requests.filter(r => !r.id || ((clock?.compaction || r.id !== compactRequestId) &&
+      !history.some(row => row.id === r.id)));
     const request = selectedRequest(running) || running[0];
     const now = Date.now();
-    const clock = codexPlusUsageState.turnClock;
     const working = clock && !clock.ended && Number.isFinite(clock.started) && clock.started <= now &&
       !(ledger?.latestTurn && ledger.latestTurn !== clock.id && ledger.latestAt > clock.at);
     let timerStart, timerMs;
     let phase = status, label = labels[status], detail = "", error = "", live = null, band = "";
     if (request) {
+      const compact = working && orbitCompactionRequest(running,clock.compaction?.at) === request;
       timerStart = request.startedAtMs;
       const elapsed = Number.isFinite(timerStart) && timerStart > 0 ? Math.max(0, now - timerStart) : null;
       const retries = Number(request.autoRetries) || 0;
-      phase = request.phase || "requesting";
+      phase = compact ? "compacting" : request.phase || "requesting";
       // autoRetries 是累计次数，不代表网关还在等待重试。
       label = phase === "retrying" ? (retries > 0 ? `重试中 ×${retries}` : "重试中")
         : phase === "waiting" && request.attempts === 0 ? "等待调度" : labels[phase] || "请求中";
-      const first = Number.isFinite(request.firstTokenMs) && request.firstTokenMs >= 0
+      const first = !compact && Number.isFinite(request.firstTokenMs) && request.firstTokenMs >= 0
         ? request.firstTokenMs : null;
       const ms = elapsed == null ? null : Math.max(first ?? 0, elapsed);
       timerMs = ms;
@@ -278,7 +291,7 @@ function createCodexPlusUsageModelStatus(ctx) {
       }
       const waiting = phase === "waiting" || phase === "requesting" || phase === "retrying";
       detail = [first == null ? "" : `首字 ${orbitRequestTime(first)}`,
-        timerMs == null ? "" : `${ms == null ? "本轮" : "总"} ${orbitRequestTime(timerMs)}`,
+        timerMs == null ? "" : `${ms == null ? "本轮" : compact ? "已用" : "总"} ${orbitRequestTime(timerMs)}`,
         running.length > 1 ? `+${running.length-1}` : ""].filter(Boolean).join(" · ");
       if (phase === "retrying" || retries || request.attemptDetails?.length || request.retryReasons?.length) {
         const reason = orbitRequestReason(request);
@@ -302,7 +315,7 @@ function createCodexPlusUsageModelStatus(ctx) {
       const last = history[0];
       if (last && now >= last.at && now - last.at < orbitRequestHoldMs) {
         phase = last.failed ? "failed" : "done";
-        label = last.failed ? last.reason : last.first == null ? "已完成" : `首字 ${orbitRequestTime(last.first)}`;
+        label = last.failed ? last.reason : last.compaction ? "上下文压缩" : last.first == null ? "已完成" : `首字 ${orbitRequestTime(last.first)}`;
         detail = `总 ${orbitRequestTime(last.ms)}`;
         band = orbitLatencyBand(last.first);
       } else if (median != null) {
@@ -335,6 +348,7 @@ function createCodexPlusUsageModelStatus(ctx) {
     if (currentThread !== thread) {
       thread = currentThread;
       requests = [];
+      compactRequestId = undefined;
       readings = null;
       nextTurnCheck = 0;
       status = thread ? "loading" : "idle";
@@ -400,9 +414,12 @@ function createCodexPlusUsageModelStatus(ctx) {
       inFlight = false;
       if (active) {
         readSelection();
-        codexPlusUsageRenderRelay();
         const state = codexPlusUsageState;
-        const current = selectedRequest(requests);
+        const activity = state.turnClock?.compaction;
+        if (activity) compactRequestId = orbitCompactionRequest(requests,activity.at)?.id;
+        else if (compactRequestId && !requests.some(r => r.id === compactRequestId)) compactRequestId = undefined;
+        codexPlusUsageRenderRelay();
+        const current = selectedRequest(compactRequestId ? requests.filter(r => r.id !== compactRequestId) : requests);
         updatePolling(current || requests[0]);
         if (thread && (current || state.liveRequest || state.turnClock && !state.turnClock.ended)) {
           state.liveRequest = current ? { ...current, sampledAt: Date.now() } : null;

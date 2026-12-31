@@ -44,6 +44,10 @@ export default function modelBilling({ loadGateway = readGateway, query = queryS
       const { rolloutTurnEvents } = await import("./compact-usage.mjs");
       return rolloutTurnEvents(id);
     },
+    async rolloutCompactions({ id }) {
+      const { rolloutCompactions } = await import("./compact-usage.mjs");
+      return rolloutCompactions(id);
+    },
     async rolloutUsageEvents({ id }) {
       const { rolloutUsageEvents } = await import("./compact-usage.mjs");
       return rolloutUsageEvents(id);

@@ -73,7 +73,7 @@
       anchor = p;
     }
     const ms = at - anchor.at, delta = output - anchor.output;
-    const baseline = remixBaseline(state.cache.get(state.threadId)?.requests || [],r.model);
+    const baseline = remixBaseline(state.cache.get(state.threadId)?.requests || [],r);
     const burst = ms >= 1000 && delta > 0 && delta * 1000 / ms > 4 * (baseline || 100) && delta === output-last.output;
     r.unreliable = burst || !remixCanMeasureDecode(output,elapsed,first,baseline);
     if (ms >= 1000 && !burst && (delta === 0 || codexPlusUsageTimingSampleIsPlausible(delta,ms))) {
@@ -84,7 +84,7 @@
   function remixLiveTiming(live) {
     return {id:live.id, end:live.sampledAt, ms:live.sampledAt-live.startedAtMs,
       first:live.phase === "generating" ? live.firstTokenMs : null,
-      useCall:live.attempts > 1 || live.unreliable};
+      useCall:live.attempts > 1 || live.autoRetries > 0 || live.unreliable};
   }
 
   function remixPendingRequest(r,ledger,clock,model) {
@@ -112,9 +112,9 @@
         note:!active ? "等待首字" : rate == null ? "等待有效采样" : "近 4 秒估算均速",
       };
     }
-    const recorded = snapshot.speedTurn === ledger?.latestTurn ? ledger?.recent.at(-1) : null;
+    const recorded = snapshot.speedTurn === ledger?.latestTurn ? ledger?.recent.findLast(c => !c.timing?.compaction) : null;
     const model = requests?.length ? codexPlusUsageHost.selection()?.model : null;
-    const pending = requests?.find(r => (clock?.started == null || r.timestampMs >= clock.started)
+    const pending = requests?.find(r => !r.compaction && (clock?.started == null || r.timestampMs >= clock.started)
       && remixPendingRequest(r,ledger,clock,model));
     const last = pending && pending.timestampMs >= (recorded?.timing?.end ?? recorded?.at ?? -Infinity)
       ? {timing:remixRequestTiming(pending), output:pending.usage.outputTokens} : recorded;
