@@ -96,8 +96,8 @@ function orbitBuildContextVial(gauge) {
     if (point) {
       const top = `${point.y}px`;
       if (line.style.top !== top) line.style.top = top;
-      const gap = point.remaining > 0 ? `还差 ${remixOutputLabel(point.remaining,false,true)}` : "已到压缩点";
-      const hint = `压缩点 ${codexPlusUsageFormatNumber(tokens)} · ${gap}`;
+      const gap = point.remaining > 0 ? `还差 ${remixOutputLabel(point.remaining)}` : "已到压缩点";
+      const hint = `压缩点 ${codexPlusUsageFormatCompact(tokens)} · ${gap}`;
       if (stage.title !== hint) stage.title = hint;
     } else stage.removeAttribute("title");
     const reached = !!point && point.remaining <= 0;

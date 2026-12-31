@@ -132,7 +132,7 @@
       // 复用摘要行回看详情，移动指针时面板和曲线都不移位。
       const detail = live
         ? (Number.isFinite(average) ? `本次均速 ${average.toFixed(1)} tok/s` : "网关估算")
-        : `首字 ${Number.isFinite(p.first) ? `${(p.first/1000).toFixed(1)}s` : "--"} · 输出 ${remixOutputLabel(p.output,p.estimated,true)}`;
+        : `首字 ${Number.isFinite(p.first) ? `${(p.first/1000).toFixed(1)}s` : "--"} · 输出 ${remixOutputLabel(p.output,p.estimated)}`;
       head.textContent = inspecting ? detail : summary;
       time.textContent = Number.isFinite(p.at) ? `${remixDate.format(p.at)} ${remixTime.format(p.at)}` : "";
       label.textContent = live ? (!inspecting && r.phase === "generating" && p.at === r.at ? "实时速度" : "采样速度")

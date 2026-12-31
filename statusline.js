@@ -453,7 +453,7 @@
         state.samples = [];
         void remixRestoreTurnTime(threadId);
         codexPlusUsageState.compactTurns.clear();
-        if (state.parts) codexPlusUsageOpenPopover(node,"");
+        if (state.parts) codexPlusUsageOpenPopover(node,"",false);
       }
       codexPlusUsageState.threadId = threadId;
       codexPlusUsageState.failures = 0;

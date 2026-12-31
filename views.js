@@ -145,7 +145,43 @@
     if (state[key] === next) return;
     state[key] = next;
     remixSaveViews();
-    codexPlusUsageRender(codexPlusUsageSnapshot(state.cache.get(state.threadId)));
+    const part = state.parts[key === "speedScope" ? "speed" : "cache"];
+    orbitChangeView(part, () => codexPlusUsageRender(codexPlusUsageSnapshot(state.cache.get(state.threadId))));
+  }
+
+  // 只在用户切换视图时播放。采样刷新可更新 SVG 内部的路径，不重启动效。
+  function orbitChangeView(part, render) {
+    const {trendFrame, trend, activeScope} = part;
+    if (!trendFrame.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return render();
+    const from = trendFrame.offsetHeight;
+    const opacity = from ? Number(getComputedStyle(trend).opacity) : 0;
+    const running = trendFrame.getAnimations({subtree:true});
+    render();
+    const switched = activeScope !== part.activeScope;
+    // 连点时从当前高度和透明度反向过渡，不把画到一半的曲线重置到起点。
+    for (const animation of running) {
+      if (animation.id !== "orbit-curve" || switched || !from) animation.cancel();
+    }
+    const to = trendFrame.offsetHeight;
+    if (from !== to) {
+      trendFrame.animate({height:[`${from}px`,`${to}px`]}, {
+        duration:to ? 180 : 110, easing:to ? orbitEaseOut : "ease-in",
+      });
+    }
+    if (switched) {
+      const readings = part.popover.querySelectorAll(".codex-plus-usage-title-value,.codex-plus-usage-row,.orbit-usage-note:not([hidden])");
+      for (const node of readings) node.animate({opacity:[.55,1]}, {duration:140,easing:orbitEaseOut});
+    }
+    if (!to) {
+      if (from) trend.animate({opacity:[opacity,0]}, {duration:110,easing:"ease-in"});
+      return;
+    }
+    trend.animate({opacity:[switched ? Math.min(.55,opacity) : opacity,1]}, {duration:140,easing:orbitEaseOut});
+    if (switched || from) return;
+    for (const svg of trend.querySelectorAll(".orbit-plot svg")) {
+      svg.animate({clipPath:["inset(-4px 100% -4px -4px)","inset(-4px)"]},
+        {id:"orbit-curve",delay:40,duration:180,easing:"ease-in-out",fill:"backwards"});
+    }
   }
 
   function remixBuildView(part,key) {
@@ -169,7 +205,10 @@
     const trend = part.trend = document.createElement("div");
     trend.id = `${popover.id}-trend`;
     trend.className = "orbit-sheet orbit-trend";
-    trend.hidden = true;
+    const frame = part.trendFrame = document.createElement("div");
+    frame.className = "orbit-trend-frame";
+    frame.inert = true;
+    frame.append(trend);
     trend.setAttribute("role","group");
     trend.setAttribute("aria-label",{speed:"速度趋势",cache:"用量与缓存命中趋势",context:"上下文占用趋势"}[key]);
     title.type = "button";
@@ -178,9 +217,9 @@
       const {charts} = codexPlusUsageState;
       charts[key] = !charts[key];
       remixSaveViews();
-      remixOpenTrend(part);
+      orbitChangeView(part, () => remixOpenTrend(part));
     });
-    popover.append(trend,sheet);
+    popover.append(frame,sheet);
   }
 
   function remixBuildScopes(part,key,sheet) {
@@ -207,6 +246,7 @@
     part.chartKey = null;
     part.hover = null;
     const index = Object.keys(remixScopes[part.key]).indexOf(scope);
+    part.scope.style.setProperty("--active",index);
     part.scopeButtons.forEach((b,i) => {
       b.setAttribute("aria-checked",String(index === i));
       b.tabIndex = index === i ? 0 : -1;
@@ -223,7 +263,7 @@
     const open = state.charts[part.key];
     part.title.setAttribute("aria-expanded",String(open));
     part.title.title = open ? "收起趋势图" : "展开趋势图";
-    part.trend.hidden = !open;
+    part.trendFrame.inert = !open;
     remixFitTrend(part);
     if (!open) return;
     part.hover = null;
@@ -389,12 +429,11 @@
         if (!knownValue) label.lastElementChild.textContent = "--";
         else if (context) {
           const {contextWindow,contextTokens} = points[j];
-          const format = inspecting ? codexPlusUsageFormatNumber : codexPlusUsageFormatCompact;
           label.firstElementChild.textContent = `${captions[i]} ${remixHitLabel(v,inspecting ? 2 : 1)}`;
-          label.lastElementChild.textContent = `${format(contextTokens)} / ${format(contextWindow)}`;
+          label.lastElementChild.textContent = orbitTokenPair(contextTokens,contextWindow);
         } else {
           label.lastElementChild.textContent = i ? remixHitLabel(v,inspecting ? 2 : 1)
-            : remixOutputLabel(v,points[j].estimated,inspecting);
+            : remixOutputLabel(v,points[j].estimated);
         }
         guide.setAttribute("d",`M${x(j)},2V57`);
         dot.style.display = knownValue ? "" : "none";
@@ -421,6 +460,8 @@
   const remixViewStyle = `
     .orbit-usage .orbit-sheet{min-width:0;padding:12px var(--orbit-panel-inset);font-variant-numeric:tabular-nums}
     .orbit-usage .orbit-stack [aria-expanded=true] .codex-plus-usage-title-label{color:var(--orbit-accent)}
+    .orbit-usage .orbit-trend-frame{overflow:clip}
+    .orbit-usage .orbit-trend-frame[inert]{height:0}
     .orbit-usage .orbit-trend{--ink:var(--orbit-teal);--alt:var(--orbit-accent);font-size:11px;line-height:16px;border-bottom:1px solid var(--orbit-line)}
     .orbit-usage [data-usage=context] .orbit-trend{--ink:var(--orbit-accent)}
     .orbit-usage .orbit-head,.orbit-usage .orbit-series{display:flex;align-items:center;justify-content:space-between;gap:4px}
@@ -433,7 +474,7 @@
     .orbit-usage .orbit-speed-plot svg{height:68px}
     .orbit-usage [data-usage=speed] .orbit-head time{white-space:nowrap}
     .orbit-usage [data-usage=context] .orbit-plot svg{height:86px}
-    .orbit-usage .orbit-trend:has(>.orbit-empty){padding-block:8px}
+    .orbit-usage .orbit-trend:has(>.orbit-empty){display:grid;align-items:center;min-height:100%;padding-block:8px}
     .orbit-usage .orbit-empty{text-align:center;color:var(--orbit-muted)}
     @media(max-height:520px){
       .orbit-usage .orbit-plot svg{height:35px}

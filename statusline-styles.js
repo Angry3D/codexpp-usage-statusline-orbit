@@ -1,3 +1,5 @@
+  const orbitEaseOut = "cubic-bezier(.2,.8,.2,1)";
+
   function codexPlusUsageInstallStyle() {
     if (document.getElementById(codexPlusUsageStyleId)) return;
     const style = document.createElement("style");
@@ -92,19 +94,44 @@
       #orbit-request [data-band=late] .codex-plus-usage-relay-dot{background:var(--late)}
 
       .orbit-usage .codex-plus-usage-popover{
-        --orbit-panel-inset:16px;
-        position:absolute;z-index:1000;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);
+        --orbit-panel-inset:16px;--orbit-fold:translateY(6px) scale(.97);
+        position:absolute;z-index:1000;bottom:calc(100% + 8px);left:50%;translate:-50% 0;transform-origin:center bottom;
         width:320px;max-width:100%;max-height:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain;
         scrollbar-width:thin;white-space:normal;text-align:left;font:inherit;color:var(--orbit-text);
         background:var(--orbit-panel);border:1px solid var(--orbit-edge);border-top-color:light-dark(#b9c9e0,#677280);
-        border-radius:10px;box-shadow:var(--orbit-shadow);
+        border-radius:10px;box-shadow:var(--orbit-shadow);transition:none;
       }
-      .orbit-usage [data-usage=context] .codex-plus-usage-popover{width:384px;left:auto;right:0;transform:none}
-      .orbit-usage [data-usage=speed] .codex-plus-usage-popover{left:0;transform:none}
+      .orbit-usage [data-usage=context] .codex-plus-usage-popover{width:384px;left:auto;right:0;translate:none;transform-origin:85% bottom}
+      .orbit-usage [data-usage=speed] .codex-plus-usage-popover{left:0;translate:none;transform-origin:16% bottom}
       #orbit-request .codex-plus-usage-popover{
-        display:flex;flex-direction:column;width:346px;left:auto;right:0;transform:none;padding:12px var(--orbit-panel-inset) 10px;
+        display:flex;flex-direction:column;width:346px;left:auto;right:0;translate:none;transform-origin:80% bottom;
+        padding:12px var(--orbit-panel-inset) 10px;
       }
-      #orbit-request .codex-plus-usage-popover[data-below=true]{bottom:auto;top:calc(100% + 8px)}
+      #orbit-request .codex-plus-usage-popover[data-below=true]{
+        bottom:auto;top:calc(100% + 8px);transform-origin:80% top;--orbit-fold:translateY(-6px) scale(.97);
+      }
+      @media(prefers-reduced-motion:no-preference){
+        .orbit-usage .codex-plus-usage-popover:not([hidden]){
+          transition:transform .18s ${orbitEaseOut},opacity .1s ${orbitEaseOut};
+          @starting-style{opacity:0;transform:var(--orbit-fold)}
+        }
+        .orbit-usage .codex-plus-usage-popover[hidden][inert]{
+          opacity:0;transform:var(--orbit-fold);pointer-events:none;
+          transition:transform .11s ease-in,opacity .11s ease-in,display .11s allow-discrete;
+        }
+        .orbit-usage .codex-plus-usage-popover:not([hidden])::after{
+          content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;opacity:0;
+          background:linear-gradient(110deg,transparent 37%,var(--orbit-accent) 47%,var(--orbit-teal) 52%,transparent 63%) 0 0/250% 100%;
+          mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;
+          animation:orbit-edge-glint .22s linear;
+        }
+        .orbit-usage :is([data-usage=context],[data-usage=relay])>.codex-plus-usage-popover::after{animation-direction:reverse}
+        @keyframes orbit-edge-glint{
+          0%{background-position:100% 0;opacity:0}
+          25%,65%{opacity:.85}
+          100%{background-position:0 0;opacity:0}
+        }
+      }
       #orbit-request .codex-plus-usage-popover-title{flex:none}
       #orbit-request .codex-plus-usage-title-rule{margin:0}
       #orbit-request .codex-plus-usage-title-value{font-weight:500;font-size:12px;color:var(--orbit-muted)}
@@ -151,14 +178,20 @@
       .orbit-usage .codex-plus-usage-row strong{color:var(--orbit-text);font-weight:500;text-align:right;overflow-wrap:anywhere;min-width:0}
       .orbit-usage [data-usage=cache] .codex-plus-usage-scope + .codex-plus-usage-row strong{color:var(--orbit-teal)}
       .orbit-usage .codex-plus-usage-scope{
-        display:grid;grid-template-columns:repeat(var(--scopes),minmax(0,1fr));margin:0 0 6px;
+        position:relative;display:grid;grid-template-columns:repeat(var(--scopes),minmax(0,1fr));margin:0 0 6px;
         border-radius:7px;background:var(--orbit-surface);box-shadow:inset 0 0 0 1px var(--orbit-line);
       }
-      .orbit-usage .codex-plus-usage-scope button{min-width:0;min-height:28px;padding:3px 2px;border:1px solid transparent;border-radius:7px;color:var(--orbit-muted)}
-      .orbit-usage .codex-plus-usage-scope button:hover{color:var(--orbit-text);background:var(--orbit-hover)}
-      .orbit-usage .codex-plus-usage-scope button[aria-checked=true]{
-        border-color:light-dark(#86add7,#496584);background:var(--orbit-active);
-        box-shadow:var(--orbit-highlight);color:light-dark(#134e8a,#deedff);font-weight:500;
+      .orbit-usage .codex-plus-usage-scope::before{
+        content:"";position:absolute;inset:0 auto 0 0;width:calc(100% / var(--scopes));box-sizing:border-box;pointer-events:none;
+        transform:translateX(calc(var(--active,0) * 100%));border:1px solid light-dark(#86add7,#496584);
+        border-radius:inherit;background:var(--orbit-active);box-shadow:var(--orbit-highlight);
+      }
+      .orbit-usage .codex-plus-usage-scope button{position:relative;min-width:0;min-height:28px;padding:3px 2px;border:1px solid transparent;border-radius:7px;color:var(--orbit-muted)}
+      .orbit-usage .codex-plus-usage-scope button[aria-checked=false]:hover{color:var(--orbit-text);background:var(--orbit-hover)}
+      .orbit-usage .codex-plus-usage-scope button[aria-checked=true]{color:light-dark(#134e8a,#deedff);font-weight:500}
+      @media(prefers-reduced-motion:no-preference){
+        .orbit-usage .codex-plus-usage-scope::before{transition:transform .18s ${orbitEaseOut}}
+        .orbit-usage .codex-plus-usage-scope button{transition:color .1s ease-out}
       }
       ${remixViewStyle}
       .orbit-usage .orbit-sheet.orbit-instrument{display:grid;grid-template-columns:30% minmax(0,1fr);padding:0}

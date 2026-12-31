@@ -12,7 +12,7 @@
         daysAgo: (n) => `${n} 天前`,
         aria: "用量状态栏",
         turnUsageTitle: (usage) => [
-          `${codexPlusUsageFormatNumber(usage.total)} tok`,
+          remixOutputLabel(usage.total),
           `输入 ${codexPlusUsageFormatCompact(usage.input)} · 缓存 ${codexPlusUsageFormatCompact(usage.cached)}`,
           `输出 ${codexPlusUsageFormatCompact(usage.output)}` + (usage.reasoning > 0 ? ` · 推理 ${codexPlusUsageFormatCompact(usage.reasoning)}` : ""),
         ].join("\n"),
@@ -26,7 +26,7 @@
         daysAgo: (n) => `${n}d ago`,
         aria: "Usage status line",
         turnUsageTitle: (usage) => [
-          `${codexPlusUsageFormatNumber(usage.total)} tok`,
+          remixOutputLabel(usage.total),
           `Input ${codexPlusUsageFormatCompact(usage.input)} · Cached ${codexPlusUsageFormatCompact(usage.cached)}`,
           `Output ${codexPlusUsageFormatCompact(usage.output)}` + (usage.reasoning > 0 ? ` · Reasoning ${codexPlusUsageFormatCompact(usage.reasoning)}` : ""),
         ].join("\n"),
@@ -57,18 +57,21 @@
     return `${rounded}${orbitTokenUnits[unit]}`;
   }
 
-  function remixOutputLabel(value, estimated = false, exact = false) {
+  function orbitTokenPair(value, capacity) {
+    return `${codexPlusUsageFormatCompact(value)} / ${codexPlusUsageFormatCompact(capacity)}`;
+  }
+
+  function remixOutputLabel(value, estimated = false) {
     if (!Number.isFinite(value) || value < 0) return "--";
-    const amount = exact ? codexPlusUsageFormatNumber(value) : codexPlusUsageFormatCompact(value);
-    return `${estimated ? "≈" : ""}${amount} tok`;
+    return `${estimated ? "≈" : ""}${codexPlusUsageFormatCompact(value)} tok`;
   }
 
   function orbitTokenReadout(node, value, estimated) {
     const label = remixOutputLabel(value, estimated);
-    const exact = remixOutputLabel(value, estimated, true);
     node.textContent = label;
-    node.title = label === exact ? "" : exact;
-    node.setAttribute("aria-label", exact);
+    if (node.title) node.removeAttribute("title");
+    // 读屏保留原数，避免把 K、M 当作普通字母朗读。
+    node.setAttribute("aria-label", label === "--" ? label : `${estimated ? "≈" : ""}${codexPlusUsageFormatNumber(value)} tok`);
   }
 
   /** 描边图标，尺寸与颜色都跟随文字，避免在浅色主题下露白。 */
@@ -196,12 +199,12 @@
     const used = reading?.contextTokens;
     const size = reading?.modelContextWindow;
     const available = size > 0 && Number.isFinite(used) && used >= 0;
-    part.titleValue.textContent = available
-      ? `${codexPlusUsageFormatCompact(used)} / ${codexPlusUsageFormatCompact(size)}` : "--";
-    part.titleValue.title = available
-      ? `${codexPlusUsageFormatNumber(used)} / ${codexPlusUsageFormatNumber(size)} tok` : "暂无上下文记录";
+    const amount = available ? orbitTokenPair(used,size) : "--";
+    part.titleValue.textContent = amount;
+    part.titleValue.title = available ? "" : "暂无上下文记录";
     part.gauge?.update(reading);
     part.threshold(threshold, pending, reading, message);
+    return available ? `已用 ${amount} tok` : "暂无上下文记录";
   }
 
   function orbitBuildCompactPrompt(part, actions) {
@@ -272,38 +275,60 @@
     codexPlusUsageHost.edit(part.item);
   }
 
-  function codexPlusUsageOpenPopover(node, key) {
-    for (const group of [...node.children, ...codexPlusUsageState.above.children]) {
-      const button = group.querySelector(".codex-plus-usage-item");
-      const popover = group.querySelector(".codex-plus-usage-popover");
-      const open = group.dataset.usage === key && popover.hidden;
-      if (popover.hidden === !open) continue;
-      popover.hidden = !open;
-      if (group.dataset.usage === "context") {
-        const context = codexPlusUsageState.parts.context;
-        if (open) {
-          context.gauge.open();
-          void codexPlusUsageHost.refreshContext?.();
-        } else {
-          context.editRequest = null;
-          context.gauge?.close();
-          context.cancelCompact();
+  function orbitClosePopover(part, animate) {
+    const {popover} = part;
+    // 立即停止交互，保留试管和展开的明细直到最后一帧。
+    popover.inert = animate;
+    popover.hidden = true;
+    const exit = animate && popover.getAnimations?.().find(a => a.transitionProperty === "display");
+    part.exit = exit;
+    const finish = () => {
+      if (part.exit !== exit) return;
+      part.exit = null;
+      popover.inert = false;
+      part.gauge?.close();
+      if (part.billing) part.billing.open = false;
+    };
+    if (exit) exit.finished.then(finish, finish);
+    else finish();
+  }
+
+  function codexPlusUsageOpenPopover(node, key, animate = true) {
+    const {parts, above} = codexPlusUsageState;
+    for (const group of [...node.children, ...above.children]) {
+      const name = group.dataset.usage;
+      const part = parts[name];
+      const {item, popover} = part;
+      if (name !== key || !popover.hidden) {
+        // 切换胶囊或会话时，连同还在收起的面板一起让位。
+        const immediate = !animate || (key !== "" && name !== key);
+        if (popover.hidden && !(part.exit && immediate)) continue;
+        item.setAttribute("aria-expanded", "false");
+        if (name === "context") {
+          part.editRequest = null;
+          part.cancelCompact();
         }
+        orbitClosePopover(part, !immediate);
+        continue;
       }
-      if (open && codexPlusUsageState.parts[key].trend) remixOpenTrend(codexPlusUsageState.parts[key]);
-      if (group.dataset.usage === "relay") {
-        const relay = codexPlusUsageState.parts.relay;
-        if (open) {
-          orbitFitRequestPanel(relay);
-          codexPlusUsageRenderRelay();
-          relay.list.scrollTop = 0;
-        } else relay.billing.open = false;
+      part.exit = null;
+      if (key === "relay") orbitFitRequestPanel(part);
+      popover.inert = false;
+      popover.hidden = false;
+      item.setAttribute("aria-expanded", "true");
+      if (key === "context") {
+        part.gauge.open();
+        void codexPlusUsageHost.refreshContext?.();
       }
-      if (open && key === "speed") {
+      if (part.trend) remixOpenTrend(part);
+      if (key === "relay") {
+        codexPlusUsageRenderRelay();
+        part.list.scrollTop = 0;
+      }
+      if (key === "speed") {
         remixRenderTurnTime();
         if (!codexPlusUsageState.turnClock?.ended) void remixRestoreTurnTime(codexPlusUsageState.threadId);
       }
-      button.setAttribute("aria-expanded", String(open));
     }
   }
 
@@ -460,7 +485,7 @@
     document.addEventListener("focusin",dismiss);
     window.addEventListener("keydown", keyHandler, true);
     parts.cleanup = () => {
-      parts.context.gauge.close();
+      codexPlusUsageOpenPopover(node, "", false);
       clearTimeout(parts.relay.clock);
       observer?.disconnect();
       document.removeEventListener("click", clickHandler);
@@ -734,20 +759,17 @@
       : turnTokens.missingHistory ? "历史明细不完整，仅显示会话总量"
       : turnTokens.unassigned ? "轮次未确认，仅显示最近一次请求"
       : [turnTokens.partial && "历史不完整，仅统计已读取记录", turnTokens.unknownCache && "缓存数据不完整"].filter(Boolean).join(" · ");
-    const totalLabel = remixOutputLabel(turnTokens.total, turnTokens.estimated, true);
+    const totalLabel = remixOutputLabel(turnTokens.total, turnTokens.estimated);
     parts.cache.item.title = [scopeLabel, totalLabel, liveNote].filter(Boolean).join(" · ");
     parts.cache.item.setAttribute("aria-label", [parts.cache.item.title, text.cache(cache), gap].filter(Boolean).join("，"));
-    orbitUpdateContextRows(parts.context, reading, threshold, pending, message);
-    const actual = parts.context.titleValue.title;
-    const future = pending ? `下次窗口：${codexPlusUsageFormatNumber(target)} tok` : "";
+    const actual = orbitUpdateContextRows(parts.context, reading, threshold, pending, message);
+    const future = pending ? `下次窗口 ${codexPlusUsageFormatCompact(target)}` : "";
     parts.context.window.textContent = (contextWindow || target) ? `· ${codexPlusUsageFormatCompact(contextWindow || target)}` : "";
     parts.context.window.dataset.pending = String(pending && !contextWindow);
-    parts.context.pending.textContent = pending ? `下次窗口 ${codexPlusUsageFormatCompact(target)}` : "";
-    parts.context.pending.title = future;
-    parts.context.pending.setAttribute("aria-label", future);
+    parts.context.pending.textContent = future;
     parts.context.pending.hidden = !pending;
-    parts.context.item.title = actual;
-    parts.context.item.setAttribute("aria-label", [`上下文已用 ${context}`, actual, future].filter(Boolean).join("，"));
+    parts.context.item.title = [actual, future].filter(Boolean).join(" · ");
+    parts.context.item.setAttribute("aria-label", [`上下文 ${context}`, actual, future].filter(Boolean).join("，"));
     parts.context.compact.disabled = !codexPlusUsageHost.compact || state.compacting.has(state.threadId);
     parts.context.compact.title = codexPlusUsageHost.compact ? "" : "压缩服务不可用";
     parts.context.edit.disabled = !state.threadId || !codexPlusUsageHost.edit;
@@ -776,7 +798,7 @@
     orbitTokenReadout(parts.cache.popoverRows.cached,hideCache ? undefined : turnTokens.cached);
     orbitTokenReadout(parts.cache.popoverRows.output,turnTokens.missingHistory ? undefined : turnTokens.output,turnTokens.estimated);
     for (const part of [parts.speed,parts.cache,parts.context]) {
-      if (!part.popover.hidden && !part.trend.hidden) remixDrawTrend(part,snapshot,ledger);
+      if (!part.popover.hidden && !part.trendFrame.inert) remixDrawTrend(part,snapshot,ledger);
     }
     orbitUpdateContextIcon(parts.context, percent, context);
     node.setAttribute("aria-label", text.aria);

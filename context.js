@@ -154,8 +154,8 @@ function installRemixContext(ctx) {
   const windowKey = ({threadId, model}) => `window:${JSON.stringify([threadId, model])}`;
   const zh = () => (ctx.locale.current || document.documentElement.lang || 'en').startsWith('zh');
   const t = (cn, en) => zh() ? cn : en;
-  const format = (value) => new Intl.NumberFormat(zh() ? 'zh-CN' : 'en-US').format(value);
-  const compact = (value) => {
+  // 编辑值必须能无损解析回原始窗口大小，不能使用只读标签的舍入值。
+  const windowInputValue = (value) => {
     if (value < 1000) return String(value);
     if (value >= 1_000_000 && value % 1000 === 0) return `${value / 1_000_000}M`;
     const fraction = String(value % 1000).padStart(3, '0').replace(/0+$/, '');
@@ -292,7 +292,10 @@ function installRemixContext(ctx) {
     feedback.append(message, retry);
     const restore = make('button', 'orbit-context-restore');
     restore.type = 'button';
-    if (orbitValidWindow(backup)) restore.textContent = t(`填入上次值 ${compact(backup)}`, `Use previous ${compact(backup)}`);
+    if (orbitValidWindow(backup)) {
+      const amount = codexPlusUsageFormatCompact(backup);
+      restore.textContent = t(`填入上次值 ${amount}`, `Use previous ${amount}`);
+    }
     const footer = make('div', 'orbit-context-footer');
     const scope = make('div', 'orbit-context-scope');
     scope.id = 'orbit-context-scope';
@@ -387,21 +390,17 @@ function installRemixContext(ctx) {
       const size = actual || latest.effectiveWindow;
       windowLabel.textContent = actual ? t('当前实际窗口', 'Current window') : expectedLabel;
       windowValue.textContent = size ? codexPlusUsageFormatCompact(size) : '--';
-      windowValue.title = size ? `${format(size)} tokens` : '';
       if (draft !== 'custom') {
-        const value = compact(draft === 'default' ? latest.defaultWindow : latest.config.model_context_window);
+        const value = windowInputValue(draft === 'default' ? latest.defaultWindow : latest.config.model_context_window);
         if (input.value !== value) {
           input.value = value;
           if (document.activeElement === input) input.select();
         }
       }
-      const defaultWindow = compact(latest.defaultWindow);
+      const defaultWindow = codexPlusUsageFormatCompact(latest.defaultWindow);
       if (input.placeholder !== defaultWindow) input.placeholder = defaultWindow;
       const text = t(`默认 ${defaultWindow}`, `Default ${defaultWindow}`);
-      if (defaultValue.textContent !== text) {
-        defaultValue.textContent = text;
-        defaultValue.title = `${format(latest.defaultWindow)} tokens`;
-      }
+      if (defaultValue.textContent !== text) defaultValue.textContent = text;
       sync();
     };
     const refresh = async () => {
@@ -436,7 +435,7 @@ function installRemixContext(ctx) {
     const fill = (mode, value) => {
       draft = mode;
       failure = '';
-      input.value = compact(value);
+      input.value = windowInputValue(value);
       sync();
       input.focus({preventScroll:true});
       input.select();

@@ -78,7 +78,7 @@
       const ratio = setting ? `${Number(percent.toFixed(2))}%` : "";
       output.textContent = draftKey ? ratio : codexPlusUsageFormatCompact(tokens);
       const source = custom ? "提前压缩" : useMeasured ? "Codex 自动压缩" : "Codex++ 默认";
-      output.title = `${pending ? "下次生效 · " : ""}${source} · ${codexPlusUsageFormatNumber(tokens)} / ${codexPlusUsageFormatNumber(size)} tok`;
+      output.title = `${pending ? "下次生效 · " : ""}${source} · ${orbitTokenPair(tokens,size)} tok`;
       if (input.disabled) return;
       input.setAttribute("aria-valuetext",`${custom ? `设置窗口的 ${ratio}` : "默认"} · ${codexPlusUsageFormatNumber(tokens)} tokens`);
       const span = Number(input.max) - remixMinCompactPercent;
