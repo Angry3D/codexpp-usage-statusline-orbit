@@ -491,13 +491,17 @@
     return placement;
   }
 
-  /** 轮次结束后只补轻量尾部；当前会话仍以 composer / 可见 assistant 为准。 */
+  /** 前台补用量尾部，后台只采集全局请求日志，不切换当前会话。 */
   function codexPlusUsageNoteTurnCompleted(threadId) {
     if (!codexPlusUsageState.running) return;
+    const completed = codexPlusUsageValidThreadId(threadId);
+    if (completed && (completed !== codexPlusUsageState.threadId || document.hidden)) {
+      orbitScheduleRequestRead();
+      return;
+    }
     const placement = codexPlusUsageSyncPlacement();
     const current = placement?.threadId || codexPlusUsageState.threadId;
     if (!current) return;
-    const completed = codexPlusUsageValidThreadId(threadId);
     if (completed && completed !== current) return;
     void codexPlusUsageRefreshLiveTurnUsage(current);
   }
@@ -582,7 +586,7 @@
     const requests = incomingRequests.length && (incomingRequests.length !== old.length ||
       incomingRequests.some((r,i) => {
         const prev = old[i];
-        return r.id !== prev.id || r.success !== prev.success || r.model !== prev.model || r.stream !== prev.stream
+        return r.id !== prev.id || r.archived !== prev.archived || r.success !== prev.success || r.model !== prev.model || r.stream !== prev.stream
           || r.state !== prev.state || r.compaction !== prev.compaction || r.statusCode !== prev.statusCode || r.autoRetries !== prev.autoRetries
           || r.relayName !== prev.relayName || r.relayId !== prev.relayId
           || r.startedAtMs !== prev.startedAtMs || r.timestampMs !== prev.timestampMs || r.attempts !== prev.attempts
@@ -591,13 +595,6 @@
           || r.usage?.cachedTokens !== prev.usage?.cachedTokens || r.usage?.cachedKnown !== prev.usage?.cachedKnown
           || r.usage?.cachedTokensKnown !== prev.usage?.cachedTokensKnown;
       })) ? incomingRequests : old;
-    if (requests !== old) {
-      for (const [index,r] of requests.entries()) {
-        if (!r.success || !r.usage || r.compaction) continue;
-        const baseline = remixBaseline(requests,r,index+1);
-        r.useCall = !r.stream || r.attempts > 1 || !remixCanMeasureDecode(r.usage.outputTokens,r.durationMs,r.firstTokenMs,baseline);
-      }
-    }
     const ledger = codexPlusUsageState.tokenUsage.get(threadId);
     if (requests !== old || ledger?.version !== previous?.timingVersion) remixTurnTiming(ledger, requests, threadId);
     codexPlusUsageState.cache.delete(threadId);
@@ -646,27 +643,24 @@
     codexPlusUsageState.inFlight = true;
     try {
       // ctx.call 遇到 status: "failed" 会 reject，和桥接出错一样按失败计数。
-      const [result, requestLog] = await Promise.all([
+      const [result, entries] = await Promise.all([
         codexPlusUsageHost.call("/thread-usage-live", { session_id: threadId }),
-        codexPlusUsageHost.call("/request-log/recent", { limit: 100 }).catch((e) => {
-          codexPlusUsageDiagnoseOnce("usage_request_log_failed",e.name,{errorName:e.name});
-          return null;
-        }),
+        orbitReadRequestLog(),
       ]);
       if (!codexPlusUsageState.running) return null;
+      const requests = await orbitThreadRequests(threadId,entries);
+      if (!codexPlusUsageState.running) return null;
       codexPlusUsageState.failures = 0;
-      const requests = requestLog?.status === "ok" && Array.isArray(requestLog.entries)
-        ? requestLog.entries
-        : [];
+      const historyChecked = entries.length >= orbitRequestWindow || codexPlusUsageState.cache.get(threadId)?.historyChecked;
       if (result?.status !== "ok" || !Array.isArray(result.events)) {
         // 错误正文可能包含本机文件路径或请求内容。
         const status = orbitDiagnosticStatus(result?.status);
         codexPlusUsageDiagnoseOnce("usage_statusline_data_unavailable", status, { status });
-        return { threadId, events: [], requests };
+        return { threadId, events: [], requests, historyChecked };
       }
       codexPlusUsageNoteDataGaps(result.events);
       codexPlusUsageMergeLiveTurnUsage(threadId, result.events);
-      return { threadId, events: result.events, requests };
+      return { threadId, events: result.events, requests, historyChecked };
     } finally {
       codexPlusUsageState.inFlight = false;
     }
@@ -679,13 +673,10 @@
       codexPlusUsageSchedule(codexPlusUsageIdleIntervalMs);
       return;
     }
-    // 页面不可见时不拉数据，但保留轮询，切回来下一拍就会刷新。
-    if (document.hidden) {
-      codexPlusUsageSchedule(codexPlusUsageIdleIntervalMs);
-      return;
-    }
-    const placement = codexPlusUsageSyncPlacement();
+    // 没有可见输入框时只低频采集请求，长轮次中间的调用也不能等到整轮结束才读。
+    const placement = !document.hidden && codexPlusUsageSyncPlacement();
     if (!placement) {
+      void orbitReadRequestLog();
       codexPlusUsageSchedule(codexPlusUsageIdleIntervalMs);
       return;
     }
@@ -767,6 +758,9 @@
     codexPlusUsageState.parts = null;
     codexPlusUsageState.lastFingerprint = "";
     codexPlusUsageState.cache.clear();
+    orbitRequestCache.clear();
+    orbitRequestCacheLoaded = false;
+    orbitRequestReadScheduled = false;
     codexPlusUsageState.lastSnapshot = null;
     codexPlusUsageState.liveRequest = null;
     codexPlusUsageState.turnClock = null;

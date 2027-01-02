@@ -88,7 +88,7 @@
   }
 
   function remixPendingRequest(r,ledger,clock,model) {
-    if (!r.success || !r.usage || !remixModelMatches(model,r.model) || ledger?.matchedIds?.has(r.id)) return false;
+    if (r.archived || !r.success || !r.usage || !remixModelMatches(model,r.model) || ledger?.matchedIds?.has(r.id)) return false;
     if (clock && !clock.ended && r.startedAtMs >= clock.started) {
       // 同轮其他调用可能先落盘。已超出最近窗口的旧请求不能再次叠加。
       if (r.timestampMs > (ledger?.latestAt ?? -Infinity)) return true;

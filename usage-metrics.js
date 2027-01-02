@@ -178,9 +178,29 @@
     });
   }
 
+  function remixQualifyRequests(requests, paired) {
+    // 从旧到新：先识别压缩，避免把它当成后续短请求的正常测速基准。
+    for (let i = requests.length-1; i >= 0; i--) {
+      const r = requests[i];
+      if (!r.success || !r.usage || r.compaction) continue;
+      const call = r.archived && paired?.get(r.id);
+      const verified = call && call.input === r.usage.inputTokens && call.output === r.usage.outputTokens &&
+        call.timing.end === r.timestampMs && call.timing.ms === r.durationMs ? call.timing : null;
+      if (verified?.compaction) {
+        r.compaction = true;
+        continue;
+      }
+      // 原来的基准被滚动日志淘汰时，不推翻同一笔已经核对过的测速结果。
+      const baseline = remixBaseline(requests,r,i+1);
+      const approved = baseline == null && verified?.useCall === false && verified.first === r.firstTokenMs;
+      r.useCall = !r.stream || r.attempts > 1 || r.autoRetries > 0 ||
+        (!approved && !remixCanMeasureDecode(r.usage.outputTokens,r.durationMs,r.firstTokenMs,baseline));
+    }
+  }
+
   // 网关没有 turn_id。用同会话的输入、输出和完成时间逐条对齐，不按最近 N 条猜轮次。
   function remixTurnTiming(ledger, requests, threadId) {
-    if (!ledger?.calls) return;
+    if (!ledger?.calls) return remixQualifyRequests(requests);
     const calls = ledger.calls;
     // 本轮汇总只用 calls；最近的跨轮请求也要去重，避免被当成待落盘用量。
     const candidates = [...new Set([...ledger.recent, ...calls])];
@@ -197,6 +217,7 @@
       }
     }
     const paired = new Map(candidates.filter(c => c.timing).map(c => [c.timing.id, c]));
+    remixQualifyRequests(requests,paired);
     let changed = false;
     for (const r of requests) {
       if (!r.success || !r.usage || !(r.durationMs > 0)) continue;

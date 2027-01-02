@@ -15,6 +15,7 @@
     }) : null;
     codexPlusUsageHost.rolloutTurnEvents = id => ctx.backend.call("rolloutTurnEvents", { id });
     codexPlusUsageHost.rolloutCompactions = id => ctx.backend.call("rolloutCompactions", { id });
+    codexPlusUsageHost.requestHistory = id => ctx.backend.call("requestHistory", { id });
     codexPlusUsageHost.usageEvents = canQuery ? id => query.listEvents(id, {
       types: ["token/usage"], fromEnd: true, limit: 8,
     }) : null;
@@ -74,6 +75,9 @@
         const threadId = meta?.sessionId;
         if (["turn/start", "turn/complete", "turn/aborted"].includes(event?.type)) {
           remixRecordTurnTime(threadId, id, event.type, Date.parse(event.time), data?.durationMs);
+          if (event.type !== "turn/start" && (document.hidden || codexPlusUsageValidThreadId(threadId) !== codexPlusUsageState.threadId)) {
+            orbitScheduleRequestRead();
+          }
         } else if (event?.type === "tool/call" || event?.type === "tool/result") {
           orbitRecordActivity(threadId, id, "tool", data?.callId, event.type === "tool/call",
             event.time == null ? null : Date.parse(event.time));
